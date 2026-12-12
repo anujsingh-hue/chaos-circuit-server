@@ -14,7 +14,7 @@ test("existing arena, match-mode and objective combinations produce finite autho
  assert.ok(snapshots.some(v=>v.type==="state"&&v.prediction.ack>0));assert.ok(Math.hypot(c.x-x,c.z-z)>.1);checked++;
  }assert.equal(checked,52);
 });
-test("two real WebSocket clients play on the server; owner departure does not end match",{timeout:15000},async()=>{
+test("two real WebSocket clients play on the server; owner departure and authenticated reconnection preserve matches",{timeout:30000},async()=>{
  process.env.PORT="0";const {server,shutdown,rooms}=require("./server.cjs");
  if(!server.listening)await once(server,"listening");
  const url="ws://127.0.0.1:"+server.address().port+"/ws";
@@ -41,5 +41,24 @@ test("two real WebSocket clients play on the server; owner departure does not en
  b.send({type:"input",seq:2,t:1,s:.5});const after=await b.wait(m=>m.type==="state"&&m.prediction.ack===2);
  assert.ok(after.stateSeq>pb.stateSeq);assert.equal(rooms.get(welcome.room).phase,"playing");
  b.send({type:"input",seq:1,t:-1,s:0});const later=await b.wait(m=>m.type==="state"&&m.stateSeq>after.stateSeq);assert.equal(later.prediction.ack,2);
+
+ // A new opted-in client resumes within grace, without restarting the game.
+ const x=connect(),y=connect();await Promise.all([x.wait(m=>m.type==="connected"),y.wait(m=>m.type==="connected")]);
+ x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,config:{mode:"duel",map:"neon"}});
+ const wx=await x.wait(m=>m.type==="welcome");assert.equal(typeof wx.resumeToken,"string");
+ y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3});await y.wait(m=>m.type==="welcome");
+ y.send({type:"ready",ready:true});await x.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
+ x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");
+ x.send({type:"input",seq:1,t:1,s:.2});const px=await x.wait(m=>m.type==="state"&&m.prediction.ack===1);
+ x.ws.close();await once(x.ws,"close");await y.wait(m=>m.type==="roster"&&m.list.some(p=>p.id===wx.id&&p.connected===false));
+ assert.equal(rooms.get(wx.room).owner,wx.id);
+ const z=connect();await z.wait(m=>m.type==="connected");
+ z.send({type:"resume",room:wx.room,id:wx.id,token:"wrong"});
+ await z.wait(m=>m.type==="reject");
+ z.send({type:"resume",room:wx.room,id:wx.id,token:wx.resumeToken});
+ const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.phase,"playing");
+ z.send({type:"input",seq:2,t:1,s:-.3});const pz=await z.wait(m=>m.type==="state"&&m.prediction.ack===2);assert.ok(pz.stateSeq>px.stateSeq);assert.equal(pz.compact,3);assert.equal(typeof pz.streak,"number");
+ z.send({type:"leave"});y.send({type:"leave"});z.ws.close();y.ws.close();
+
  }finally{a?.ws.terminate();b?.ws.terminate();shutdown()}
 });
