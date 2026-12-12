@@ -1,0 +1,15 @@
+{
+  "name": "chaos-circuit-authoritative-server",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node --test server.test.cjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}
