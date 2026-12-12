@@ -4,7 +4,7 @@ const {randomBytes,randomUUID}=require("node:crypto");
 const {WebSocketServer,WebSocket}=require("ws");
 const {createSimulation,K}=require("./engine.cjs");
 const STEP=1/60,MAX_ROOMS=4,MAX_CONNECTIONS=64;
-const rooms=new Map(),alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const rooms=new Map(),RESUME_GRACE=15000,alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const pick=(v,a,d)=>a.includes(v)?v:d;
 const clamp=(x,a,b)=>Number.isFinite(x)?Math.max(a,Math.min(b,x)):0;
 const nickname=x=>String(x||"Driver").trim().slice(0,16)||"Driver";
@@ -28,17 +28,17 @@ for(const k in fields)fields[k]=fields[k].split(" ");
 function pack(m){const out={...m,compact:3};for(const [key,keys] of Object.entries(fields)){if(!Array.isArray(m[key]))continue;out[key]=m[key].map(o=>keys.map(k=>{const v=o[k];return typeof v==="number"?Math.round(v*1000)/1000:v??null}))}return out}
 const metrics={steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:performance.now(),hz:60};
 function report(){const now=performance.now(),secs=(now-metrics.stamp)/1000,active=[...rooms.values()].filter(r=>r.phase==="playing");if(metrics.frames||active.length)console.log("NET5 "+JSON.stringify({activeRooms:active.length,physicsSteps:metrics.steps,averageRoomTickHz:Math.round(metrics.steps/Math.max(1,metrics.frames)*60),schedulerMaxGapMs:Math.round(metrics.maxDelay),snapshots:metrics.snapshots,outKiB:Math.round(metrics.bytes/1024),bufferDrops:metrics.drops,periodSec:Math.round(secs)}));Object.assign(metrics,{steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:now})}
-function send(p,m){const ws=p.ws;if(ws.readyState!==WebSocket.OPEN)return false;
- if(m.type==="state"&&!m.ended&&ws.bufferedAmount>24576){p.dropped++;metrics.drops++;return false}
+function send(p,m){const ws=p.ws;if(!ws||ws.readyState!==WebSocket.OPEN)return false;
+ if(m.type==="state"&&!m.ended){const now=performance.now();if(ws.bufferedAmount>24576){p.dropped++;metrics.drops++;p.slowUntil=now+1000;return false}if(p.resumeEnabled&&ws.bufferedAmount>8192)p.slowUntil=now+1000;if(p.resumeEnabled&&now<(p.slowUntil||0)&&now-(p.lastStateAt||0)<95){p.dropped++;metrics.drops++;return false}}
  if(ws.bufferedAmount>262144){ws.close(1013,"Slow connection");return false}
- try{let payload=m;if(m.type==="state"){const r=p.room;payload={...m,serverHz:r?.hz??60,serverGap:r?.gap??0};if(p.wire===3)payload=pack(payload)}const data=JSON.stringify(payload);ws.send(data);if(m.type==="state"){metrics.snapshots++;metrics.bytes+=Buffer.byteLength(data)}return true}catch{return false}
+ try{let payload=m;if(m.type==="state"){const r=p.room;payload={...m,serverHz:r?.hz??60,serverGap:r?.gap??0,...(p.resumeEnabled&&!p.spectator&&r?.sim?{streak:r.sim.cars[p.slot]?.streak??0}: {})};if(p.wire===3)payload=pack(payload)}const data=JSON.stringify(payload);ws.send(data);if(m.type==="state"){p.lastStateAt=performance.now();metrics.snapshots++;metrics.bytes+=Buffer.byteLength(data)}return true}catch{return false}
 }
 function broadcast(r,m){for(const p of r.players.values())send(p,m)}
 function reject(p,reason){send(p,{type:"reject",reason})}
-function roster(r){const list=[...r.players.values()].sort((a,b)=>Number(b.id===r.owner)-Number(a.id===r.owner)).map(p=>({id:p.id,name:p.name,style:p.style,pref:p.spectator?"spectator":p.pref,ready:p.id===r.owner||p.ready,host:p.id===r.owner}));
+function roster(r){const list=[...r.players.values()].sort((a,b)=>Number(b.id===r.owner)-Number(a.id===r.owner)).map(p=>({id:p.id,name:p.name,style:p.style,pref:p.spectator?"spectator":p.pref,ready:p.id===r.owner||p.ready,host:p.id===r.owner,connected:!!p.ws&&p.ws.readyState===WebSocket.OPEN}));
  for(const p of r.players.values())send(p,{type:"roster",list,config:r.config,owner:r.owner,admin:p.id===r.owner,room:r.code});
 }
-function remove(p){const r=p.room;if(!r)return;p.room=null;r.players.delete(p.id);
+function remove(p){clearTimeout(p.detachTimer);p.detachTimer=null;const r=p.room;if(!r)return;p.room=null;r.players.delete(p.id);
  if(r.sim){r.sim.peers.delete(p.id);if(!p.spectator){r.sim.remoteInputs.delete(p.slot);r.sim.humanMatch=false}}
  if(!r.players.size){rooms.delete(r.code);return}
  if(r.owner===p.id){const next=[...r.players.values()].find(v=>!v.spectator);if(next){r.owner=next.id;next.ready=true}else{broadcast(r,{type:"closed",reason:"No drivers remaining"});for(const v of r.players.values())v.room=null;rooms.delete(r.code);return}}
@@ -49,12 +49,13 @@ function enter(p,m,create){if(p.room)return reject(p,"Leave your current room fi
  else{const c=String(m.room||"").trim().toUpperCase();if(!/^[A-Z2-9]{6}$/.test(c)||!(r=rooms.get(c)))return reject(p,"Room not found");
  if(r.phase!=="lobby")return reject(p,"Match already started");p.spectator=m.spectator===true;
  if([...r.players.values()].filter(v=>v.spectator===p.spectator).length>=(p.spectator?4:12))return reject(p,"Room full")}
- p.wire=m.wire===3?3:0;p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
- send(p,{type:"welcome",id:p.id,room:r.code,admin:p.id===r.owner,slot:-1,spectator:p.spectator,config:r.config});roster(r);
+ p.wire=m.wire===3?3:0;p.resumeEnabled=m.resume===1;p.token=p.resumeEnabled?randomUUID():null;p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
+ send(p,{type:"welcome",id:p.id,room:r.code,...(p.resumeEnabled?{resumeToken:p.token,resumeGrace:RESUME_GRACE}:{}),admin:p.id===r.owner,slot:-1,spectator:p.spectator,config:r.config});roster(r);
 }
 function start(p,r){if(r.owner!==p.id||r.phase==="playing")return;
  const drivers=[...r.players.values()].filter(v=>!v.spectator),n=K[r.config.mode][0];
  if(drivers.length<2)return reject(p,"Invite at least one friend");
+ if(drivers.some(v=>!v.ws||v.ws.readyState!==WebSocket.OPEN))return reject(p,"Waiting for disconnected drivers to return");
  if(drivers.length>n)return reject(p,"Select a larger mode");
  if(r.config.humanOnly&&drivers.length!==n)return reject(p,"This match requires "+n+" human drivers");
  if(r.phase==="lobby"&&drivers.some(v=>v.id!==r.owner&&!v.ready))return reject(p,"Waiting for drivers to ready up");
@@ -85,7 +86,7 @@ function message(p,m){if(!m||typeof m!=="object"||Array.isArray(m)||typeof m.typ
  r.sim.remoteInputs.set(p.slot,{t:clamp(m.t,-1,1),s:clamp(m.s,-1,1),b:m.b===true,f:m.f===true,d:m.d===true,trap:m.trap===true,assist:!r.config.competitive&&m.assist===true,at:performance.now(),seq:m.seq});break;
  }}
 const server=http.createServer((req,res)=>{
- if(req.url==="/health"||req.url==="/"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({status:"ok",service:"chaos-circuit-authoritative",protocol:1,rooms:rooms.size,active:[...rooms.values()].filter(r=>r.phase==="playing").length,tickHz:60,snapshotHz:20}));return}res.writeHead(404);res.end();
+ if(req.url==="/health"||req.url==="/"){res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify({status:"ok",service:"chaos-circuit-authoritative",protocol:1,resume:1,rooms:rooms.size,active:[...rooms.values()].filter(r=>r.phase==="playing").length,tickHz:60,snapshotHz:20}));return}res.writeHead(404);res.end();
 });
 const wss=new WebSocketServer({noServer:true,maxPayload:8192,perMessageDeflate:false});
 server.on("upgrade",(req,socket,head)=>{
@@ -94,14 +95,31 @@ server.on("upgrade",(req,socket,head)=>{
  wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws));
 });
 wss.on("connection",ws=>{
- const p={id:randomUUID(),ws,room:null,alive:true,dropped:0,window:performance.now(),count:0};
- ws.on("pong",()=>p.alive=true);
- ws.on("message",(data,binary)=>{if(binary)return ws.close(1003,"JSON required");const now=performance.now();
+ let p={id:randomUUID(),ws,room:null,alive:true,dropped:0,window:performance.now(),count:0};
+ ws.on("pong",()=>{if(p.ws===ws)p.alive=true});
+ ws.on("message",(data,binary)=>{if(p.ws!==ws)return;if(binary)return ws.close(1003,"JSON required");const now=performance.now();
  if(now-p.window>=1000){p.window=now;p.count=0}if(++p.count>90)return ws.close(1008,"Rate limit");
- let m;try{m=JSON.parse(data.toString())}catch{return}try{message(p,m)}catch(e){console.error("message error",e);reject(p,"Server message failed")}
- });ws.on("close",()=>remove(p));ws.on("error",()=>remove(p));
- ws.heartbeat=()=>{if(!p.alive)return ws.terminate();p.alive=false;ws.ping()};
- send(p,{type:"connected",protocol:1,id:p.id});
+ let m;try{m=JSON.parse(data.toString())}catch{return}
+ if(m?.type==="resume"&&!p.room){
+  const room=rooms.get(String(m.room||"").trim().toUpperCase());
+  const old=room&&[...room.players.values()].find(v=>v.resumeEnabled&&typeof m.token==="string"&&m.token===v.token&&m.id===v.id);
+  if(!old)return reject(p,"Session expired. Rejoin the room.");
+  const previous=old.ws;clearTimeout(old.detachTimer);old.detachTimer=null;
+  old.ws=ws;old.alive=true;old.window=performance.now();old.count=0;old.slowUntil=0;old.lastStateAt=0;p=old;
+  if(previous&&previous!==ws)try{previous.close(1000,"Connection replaced")}catch{}
+  send(p,{type:"resumed",id:p.id,room:room.code,admin:p.id===room.owner,slot:p.slot,spectator:p.spectator,phase:room.phase,lastInput:p.lastInput||0,config:room.config});
+  roster(room);if(room.sim)room.sim.broadcastState(.05);return;
+ }
+ try{message(p,m)}catch(e){console.error("message error",e);reject(p,"Server message failed")}
+ });
+ const detach=()=>{if(p.ws!==ws)return;p.ws=null;if(!p.room)return;
+  if(!p.resumeEnabled){remove(p);return}
+  const r=p.room;if(r.sim&&p.slot>=0)r.sim.remoteInputs.set(p.slot,{t:0,s:0,b:false,f:false,d:false,trap:false,assist:false,at:performance.now(),seq:p.lastInput||0});
+  clearTimeout(p.detachTimer);p.detachTimer=setTimeout(()=>{if(!p.ws)remove(p)},RESUME_GRACE);p.detachTimer.unref();roster(r);
+ };
+ ws.on("close",detach);ws.on("error",detach);
+ ws.heartbeat=()=>{if(p.ws!==ws)return;if(!p.alive)return ws.terminate();p.alive=false;ws.ping()};
+ send(p,{type:"connected",protocol:1,id:p.id,resume:1});
 });
 const heartbeat=setInterval(()=>{for(const ws of wss.clients)ws.heartbeat()},15000);heartbeat.unref();
 const loop=setInterval(()=>{const now=performance.now();
@@ -113,6 +131,6 @@ const loop=setInterval(()=>{const now=performance.now();
  }catch(e){console.error("match tick failed",e);r.phase="lobby";r.sim=null;for(const p of r.players.values())p.ready=p.id===r.owner;broadcast(r,{type:"roomLobby",reason:"Server error"});roster(r)}}
 },1000/60);loop.unref();const reporting=setInterval(report,10000);reporting.unref();
 server.listen(Number(process.env.PORT||10000),"0.0.0.0",()=>console.log("Chaos Circuit authoritative server listening on "+server.address().port));
-function shutdown(){clearInterval(loop);clearInterval(heartbeat);clearInterval(reporting);for(const ws of wss.clients)ws.terminate();wss.close();server.close()}
+function shutdown(){for(const r of rooms.values())for(const p of r.players.values())clearTimeout(p.detachTimer);clearInterval(loop);clearInterval(heartbeat);clearInterval(reporting);for(const ws of wss.clients)ws.terminate();wss.close();server.close()}
 process.on("SIGTERM",shutdown);process.on("SIGINT",shutdown);
 module.exports={server,wss,rooms,shutdown};
