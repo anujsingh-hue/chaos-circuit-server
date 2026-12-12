@@ -20,10 +20,18 @@ function config(x={}){
  difficulty:pick(x.difficulty,["easy","normal","hard"],"normal"),competitive,humanOnly:competitive||x.humanOnly===true};
 }
 function code(){let s;do{s=Array.from(randomBytes(6),n=>alphabet[n%32]).join("")}while(rooms.has(s));return s}
+const fields={
+ cars:"i team name x z a y pitch bank airborne travel loadPitch roll rampId bridge style speed spin steer boosting handbrake hp k d damageDone shotsFired shotsHit assists captures holdTime dead shield nitro weapon ammo color hitSeq damageSeq attackX attackZ defense defAmmo trapCD oil emp",
+ shots:"x z y a kind",traps:"x z y kind arm life",fx:"x z y vx vz vy life color",flags:"team bx bz x z carrier drop",zones:"x z owner progress claim contested",feed:"text t",floaters:"x z y n t"
+};
+for(const k in fields)fields[k]=fields[k].split(" ");
+function pack(m){const out={...m,compact:3};for(const [key,keys] of Object.entries(fields)){if(!Array.isArray(m[key]))continue;out[key]=m[key].map(o=>keys.map(k=>{const v=o[k];return typeof v==="number"?Math.round(v*1000)/1000:v??null}))}return out}
+const metrics={steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:performance.now(),hz:60};
+function report(){const now=performance.now(),secs=(now-metrics.stamp)/1000,active=[...rooms.values()].filter(r=>r.phase==="playing");if(metrics.frames||active.length)console.log("NET5 "+JSON.stringify({activeRooms:active.length,physicsSteps:metrics.steps,averageRoomTickHz:Math.round(metrics.steps/Math.max(1,metrics.frames)*60),schedulerMaxGapMs:Math.round(metrics.maxDelay),snapshots:metrics.snapshots,outKiB:Math.round(metrics.bytes/1024),bufferDrops:metrics.drops,periodSec:Math.round(secs)}));Object.assign(metrics,{steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:now})}
 function send(p,m){const ws=p.ws;if(ws.readyState!==WebSocket.OPEN)return false;
- if(m.type==="state"&&!m.ended&&ws.bufferedAmount>65536){p.dropped++;return false}
+ if(m.type==="state"&&!m.ended&&ws.bufferedAmount>24576){p.dropped++;metrics.drops++;return false}
  if(ws.bufferedAmount>262144){ws.close(1013,"Slow connection");return false}
- try{ws.send(JSON.stringify(m));return true}catch{return false}
+ try{let payload=m;if(m.type==="state"){const r=p.room;payload={...m,serverHz:r?.hz??60,serverGap:r?.gap??0};if(p.wire===3)payload=pack(payload)}const data=JSON.stringify(payload);ws.send(data);if(m.type==="state"){metrics.snapshots++;metrics.bytes+=Buffer.byteLength(data)}return true}catch{return false}
 }
 function broadcast(r,m){for(const p of r.players.values())send(p,m)}
 function reject(p,reason){send(p,{type:"reject",reason})}
@@ -41,7 +49,7 @@ function enter(p,m,create){if(p.room)return reject(p,"Leave your current room fi
  else{const c=String(m.room||"").trim().toUpperCase();if(!/^[A-Z2-9]{6}$/.test(c)||!(r=rooms.get(c)))return reject(p,"Room not found");
  if(r.phase!=="lobby")return reject(p,"Match already started");p.spectator=m.spectator===true;
  if([...r.players.values()].filter(v=>v.spectator===p.spectator).length>=(p.spectator?4:12))return reject(p,"Room full")}
- p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
+ p.wire=m.wire===3?3:0;p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
  send(p,{type:"welcome",id:p.id,room:r.code,admin:p.id===r.owner,slot:-1,spectator:p.spectator,config:r.config});roster(r);
 }
 function start(p,r){if(r.owner!==p.id||r.phase==="playing")return;
@@ -54,7 +62,7 @@ function start(p,r){if(r.owner!==p.id||r.phase==="playing")return;
  drivers.sort((a,b)=>Number(a.pref==="auto")-Number(b.pref==="auto")||Number(b.id===r.owner)-Number(a.id===r.owner));
  for(const v of drivers){let i=r.config.mode==="ffa"||v.pref==="auto"?-1:slots.findIndex(s=>s%2===(v.pref==="red"?1:0));if(i<0)i=0;v.slot=slots.splice(i,1)[0];v.lastInput=0}
  const members=[...r.players.values()].map(v=>({id:v.id,slot:v.slot,name:v.name,style:v.style,spectator:v.spectator,conn:{send:m=>send(v,m)}}));
- try{r.sim=createSimulation(r.config,members);r.phase="playing";r.debt=0;r.last=performance.now();
+ try{r.sim=createSimulation(r.config,members);r.phase="playing";r.debt=0;r.last=performance.now();r.snapDebt=0;r.hz=60;r.gap=0;r.tickCount=0;r.tickStamp=r.last;
  for(const v of r.players.values())send(v,{type:"start",...r.config,slot:v.spectator?0:v.slot,spectator:v.spectator,hostTeam:0,admin:v.id===r.owner});
  r.sim.broadcastState(.1);
  }catch(e){console.error("simulation start failed",e);r.sim=null;r.phase="lobby";reject(p,"Server could not start the match")}
@@ -98,12 +106,13 @@ wss.on("connection",ws=>{
 const heartbeat=setInterval(()=>{for(const ws of wss.clients)ws.heartbeat()},15000);heartbeat.unref();
 const loop=setInterval(()=>{const now=performance.now();
  for(const r of rooms.values())if(r.phase==="playing"&&r.sim){try{
- const dt=Math.min(.1,Math.max(0,(now-r.last)/1000));r.last=now;r.debt=Math.min(.1,r.debt+dt);let steps=0;
- while(r.debt+1e-8>=STEP&&steps++<6&&r.sim.active){r.sim.update(STEP);r.debt-=STEP;r.sim.broadcastState(STEP)}
+ const gap=now-r.last,dt=Math.min(.25,Math.max(0,gap/1000));r.last=now;r.debt=Math.min(.25,r.debt+dt);let steps=0;metrics.frames++;metrics.maxDelay=Math.max(metrics.maxDelay,gap);r.gap=Math.max(gap,(r.gap||0)*.96);
+ while(r.debt+1e-8>=STEP&&steps<10&&r.sim.active){r.sim.update(STEP);r.debt-=STEP;steps++;metrics.steps++;r.tickCount++}
+ r.snapDebt+=steps; if(r.snapDebt>=3||!r.sim.active){r.snapDebt%=3;r.sim.broadcastState(.05)}if(now-r.tickStamp>=1000){r.hz=Math.round(r.tickCount*1000/(now-r.tickStamp));r.tickCount=0;r.tickStamp=now}
  if(!r.sim.active){r.phase="ended";r.debt=0;roster(r)}
  }catch(e){console.error("match tick failed",e);r.phase="lobby";r.sim=null;for(const p of r.players.values())p.ready=p.id===r.owner;broadcast(r,{type:"roomLobby",reason:"Server error"});roster(r)}}
-},1000/60);loop.unref();
+},1000/60);loop.unref();const reporting=setInterval(report,10000);reporting.unref();
 server.listen(Number(process.env.PORT||10000),"0.0.0.0",()=>console.log("Chaos Circuit authoritative server listening on "+server.address().port));
-function shutdown(){clearInterval(loop);clearInterval(heartbeat);for(const ws of wss.clients)ws.terminate();wss.close();server.close()}
+function shutdown(){clearInterval(loop);clearInterval(heartbeat);clearInterval(reporting);for(const ws of wss.clients)ws.terminate();wss.close();server.close()}
 process.on("SIGTERM",shutdown);process.on("SIGINT",shutdown);
 module.exports={server,wss,rooms,shutdown};
