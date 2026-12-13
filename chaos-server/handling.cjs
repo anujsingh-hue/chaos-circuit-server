@@ -115,18 +115,6 @@ function step(t, c, dt, action) {
   }
   return action === "special" && activate(t, c);
 }
-function bot(t, c, distance2) {
-  if (!canUse(t, c) || c.shield > 0) return;
-  if (
-    [
-      distance2 > 324 && c.speed > 6,
-      distance2 < 256,
-      distance2 < 400 && distance2 > 49,
-      distance2 < 169 && c.speed > 6,
-    ][c.style]
-  )
-    activate(t, c);
-}
 function impact(t, a, b) {
   return enabled(t)
     ? (2 * profile(t, b).mass) / (profile(t, a).mass + profile(t, b).mass)
@@ -172,7 +160,7 @@ module.exports = {
   step,
   canUse,
   hidden,
-  bot,
+  activate,
   attack,
   interrupt,
   collide,

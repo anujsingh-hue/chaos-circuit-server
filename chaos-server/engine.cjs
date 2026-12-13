@@ -1,4 +1,6 @@
 "use strict";
+const installBots = require("./bots.cjs"),
+  combat = require("./combat.cjs");
 const handling = require("./handling.cjs");
 // Only presentation hooks and room lifecycle are replaced by headless adapters.
 const document = { hidden: false };
@@ -926,7 +928,8 @@ function Lt(t) {
       (a.think = 0),
       (a.stuck = 0),
       (a.escape = 0));
-    let l = n(a.i, a.team);
+    a.brain = null;
+    let l = combat.spawn(t, a, n);
     ((a.x = l[0]),
       (a.z = l[1]),
       (a.a = h(a.i, l)),
@@ -1020,8 +1023,9 @@ function Lt(t) {
             Number.isSafeInteger(f.seq) &&
             ((e.heldTicks = e.inputAck === f.seq ? (e.heldTicks || 0) + 1 : 0),
             (e.inputAck = f.seq)),
-          f.f && t.fire(e, f.assist === !0),
-          f.trap && t.deployTrap(e));
+          (f.f || f.tapFire) && t.fire(e, f.assist === !0),
+          (f.trap || f.tapTrap) && t.deployTrap(e));
+        f.tapFire = f.tapTrap = false;
       } else t.bot(e, a);
       for (let f of t.boostPads)
         e.padCD <= 0 &&
@@ -1033,6 +1037,7 @@ function Lt(t) {
           e === t.me && o("BOOST PAD"));
       for (let f of t.crates)
         f.t <= 0 &&
+          combat.useful(t, e, f) &&
           Math.abs(e.y - (f.y || 0)) < 1.2 &&
           t.dist(e, f) < 2.3 &&
           ((f.t = 8),
@@ -1046,8 +1051,7 @@ function Lt(t) {
               : f.kind === "Shield"
                 ? ((e.shield = 5), e === t.me && o("SHIELD \xB7 5 SECONDS"))
                 : ((e.weapon = f.kind),
-                  (e.ammo =
-                    f.kind === "Rocket" ? 4 : f.kind === "Rapid" ? 24 : 5),
+                  (e.ammo = combat.weapons[f.kind].ammo),
                   e === t.me && o(f.kind.toUpperCase() + " ACQUIRED")),
           e === t.me && t.tone(780, 0.16));
     }
@@ -1114,8 +1118,9 @@ function Lt(t) {
       ((e.life -= a),
         (e.px = e.x),
         (e.pz = e.z),
-        (e.x += Math.sin(e.a) * e.v * a),
-        (e.z += Math.cos(e.a) * e.v * a));
+        (e.x += Math.sin(e.a) * (e.v * a + (e.muzzle || 0))),
+        (e.z += Math.cos(e.a) * (e.v * a + (e.muzzle || 0))),
+        (e.muzzle = 0));
       let f = e.x - e.px,
         u = e.z - e.pz,
         y = Math.hypot(f, u),
@@ -1212,30 +1217,6 @@ function Ht(t) {
   function h(i) {
     return i.carrier < 0 && i.drop <= 0;
   }
-  function p(i) {
-    if (t.objective === "ctf") {
-      let r = t.flags[i.team],
-        a = t.flags[1 - i.team];
-      return a.carrier === i.i
-        ? { x: r.bx, z: r.bz }
-        : r.carrier >= 0
-          ? t.cars.find((l) => l.i === r.carrier) || r
-          : r.drop > 0
-            ? r
-            : a.carrier >= 0
-              ? { x: r.bx, z: r.bz }
-              : a;
-    }
-    return t.objective === "dom"
-      ? [...t.zones].sort(
-          (r, a) =>
-            (r.owner === i.team ? 35 : 0) +
-            t.dist(i, r) -
-            (a.owner === i.team ? 35 : 0) -
-            t.dist(i, a),
-        )[0]
-      : null;
-  }
   function c(i) {
     if (t.objective === "ctf") {
       for (let r of t.flags)
@@ -1318,7 +1299,6 @@ function Ht(t) {
     initObjectives: o,
     returnFlag: n,
     flagHome: h,
-    objectiveGoal: p,
     objectiveUpdate: c,
   });
 }
@@ -1609,37 +1589,34 @@ function Nt(t) {
     if (r.cd > 0 || r.dead > 0 || r.emp > 0) return;
     r.ammo === 0 && ((r.weapon = "Blaster"), (r.ammo = 1 / 0));
     let l = r.weapon,
+      spec = combat.weapons[l],
       e = l === "Scatter" ? [-0.2, -0.1, 0, 0.1, 0.2] : [0];
     handling.attack(r);
     r.shotsFired += e.length;
     for (let f of e) {
       let u =
           r.a + f + (a ? n(r) : 0) + (l === "Rapid" ? t.rnd(-0.025, 0.025) : 0),
-        y = l === "Rocket" ? 29 : l === "Rapid" ? 56 : 48;
+        y = spec.speed;
       t.shots.push({
-        x: r.x + Math.sin(r.a) * 1.9,
-        z: r.z + Math.cos(r.a) * 1.9,
+        x: r.x,
+        muzzle: 1.9,
+        z: r.z,
         px: r.x,
         pz: r.z,
         y: (r.y || 0) + 0.78,
         a: u,
         v: y,
-        life: l === "Rocket" ? 2.7 : 1.25,
+        life: spec.life,
         owner: r,
-        damage:
-          l === "Rocket" ? 60 : l === "Scatter" ? 13 : l === "Rapid" ? 11 : 20,
+        damage: spec.damage,
         kind: l,
       });
     }
-    ((r.cd =
-      l === "Rocket"
-        ? 0.85
-        : l === "Scatter"
-          ? 0.65
-          : l === "Rapid"
-            ? 0.115
-            : 0.27),
-      Number.isFinite(r.ammo) && r.ammo--);
+    r.cd = spec.delay;
+    if (Number.isFinite(r.ammo) && --r.ammo === 0) {
+      r.weapon = "Blaster";
+      r.ammo = Infinity;
+    }
     for (let f = 0; f < 3; f++)
       t.fx.push({
         x: r.x + Math.sin(r.a) * 2,
@@ -1923,260 +1900,6 @@ function qt(t) {
   }
   Object.assign(t, { drive: o, control: n });
 }
-function Ut(t) {
-  let o = 45,
-    n = new Uint8Array(o * o),
-    h = new Int16Array(o * o),
-    p = new Int16Array(o * o),
-    c = (m) => (m % o) * 2 - t.LIMIT,
-    i = (m) => Math.floor(m / o) * 2 - t.LIMIT,
-    r = (m, w) =>
-      t.clamp(Math.round((m + t.LIMIT) / 2), 0, o - 1) +
-      o * t.clamp(Math.round((w + t.LIMIT) / 2), 0, o - 1);
-  function a() {
-    o !== t.LIMIT + 1 &&
-      ((o = t.LIMIT + 1),
-      (n = new Uint8Array(o * o)),
-      (h = new Int16Array(o * o)),
-      (p = new Int16Array(o * o)),
-      (f = [1, -1, o, -o, o + 1, o - 1, -o + 1, -o - 1]));
-    for (let m = 0; m < n.length; m++) {
-      let w = c(m),
-        g = i(m),
-        x = !t.blocked(w, g, 1.92);
-      if (x)
-        for (let d of t.ramps) {
-          let C = t.bridgeLocal(d, w, g);
-          if (Math.abs(C.u) < d.w / 2 + 1.6 && Math.abs(C.v) < d.l + 1.7) {
-            x = !1;
-            break;
-          }
-        }
-      if (x)
-        for (let d of t.bridges) {
-          let C = t.bridgeLocal(d, w, g);
-          if (
-            Math.abs(C.u) < d.w / 2 + 1.45 &&
-            Math.abs(C.v) > d.flat - 2.5 &&
-            Math.abs(C.v) < d.flat + d.run + 1.2
-          ) {
-            x = !1;
-            break;
-          }
-        }
-      n[m] = Number(x);
-    }
-  }
-  function l(m, w) {
-    let g = r(m, w);
-    if (n[g]) return g;
-    let x = 1 / 0;
-    for (let d = 0; d < n.length; d++)
-      if (n[d]) {
-        let C = (m - c(d)) ** 2 + (w - i(d)) ** 2;
-        C < x && ((g = d), (x = C));
-      }
-    return g;
-  }
-  function e(m, w) {
-    let g = c(w) - c(m),
-      x = i(w) - i(m),
-      d = Math.ceil(Math.max(Math.abs(g), Math.abs(x)));
-    for (let C = 1; C < d; C++)
-      if (!n[r(c(m) + (g * C) / d, i(m) + (x * C) / d)]) return !1;
-    return !0;
-  }
-  let f = [1, -1, o, -o, o + 1, o - 1, -o + 1, -o - 1];
-  function u(m, w) {
-    let g = l(m.x, m.z),
-      x = l(w.x, w.z);
-    if (g === x || e(g, x)) return null;
-    (h.fill(-1), (h[x] = x), (p[0] = x));
-    let d = 1;
-    for (let z = 0; z < d && h[g] < 0; z++) {
-      let v = p[z],
-        k = v % o;
-      for (let M = 0; M < 8; M++) {
-        let T = v + f[M];
-        !n[T] ||
-          h[T] >= 0 ||
-          Math.abs((T % o) - k) > 1 ||
-          (M > 3 && (!n[v + ((T % o) - k)] || !n[T - ((T % o) - k)])) ||
-          ((h[T] = v), (p[d++] = T));
-      }
-    }
-    if (h[g] < 0) return null;
-    let C = h[g];
-    for (let z = 0; z < 6 && C !== x && e(g, h[C]); z++) C = h[C];
-    return { x: c(C), z: i(C) };
-  }
-  function y(m, w, g) {
-    return m.bridge >= 0 || m.rampId >= 0 || m.airborne
-      ? ((m.think = 0), w)
-      : ((m.think -= g),
-        (m.think <= 0 || (m.way && t.dist(m, m.way) < 2)) &&
-          ((m.way = u(m, w)), (m.think = 0.22 + m.i * 0.013)),
-        m.way || w);
-  }
-  function b(m, w) {
-    let g,
-      x = 1 / 0;
-    for (let P of t.cars) {
-      if (P.dead > 0 || !t.enemy(m, P) || handling.hidden(t, m, P)) continue;
-      let E = (m.x - P.x) ** 2 + (m.z - P.z) ** 2;
-      E < x && ((x = E), (g = P));
-    }
-    handling.bot(t, m, x);
-    if (!g) {
-      t.drive(m, 0.5, 0.5, !1, w);
-      return;
-    }
-    let d,
-      C = 196;
-    if (m.weapon === "Blaster" && x > 144)
-      for (let P of t.crates) {
-        if (P.t > 0 || Math.abs(m.y - P.y) >= 1.2) continue;
-        let E = (m.x - P.x) ** 2 + (m.z - P.z) ** 2;
-        E < C && ((C = E), (d = P));
-      }
-    let z =
-        t.objectiveGoal(m) ||
-        (m.weapon === "Blaster" && d && t.dist(m, g) > 12 ? d : g),
-      v = y(m, z, w),
-      k = t.angle(Math.atan2(v.x - m.x, v.z - m.z) - m.a),
-      M = t.dist(m, g),
-      T = t.difficulty === "hard" ? 1 : t.difficulty === "easy" ? 0.4 : 0.72,
-      A =
-        t.objective === "dom" &&
-        t.dist(m, z) < 3 &&
-        m.y - t.groundAt(m.x, m.z) < 1.2,
-      S = t.vehicleBarrier(
-        m,
-        m.x + Math.sin(m.a) * 2.2,
-        m.z + Math.cos(m.a) * 2.2,
-      );
-    if (
-      ((m.stuck =
-        !A && Math.hypot(m.vx, m.vz) < 1.4 && S ? (m.stuck || 0) + w : 0),
-      m.stuck > 0.4 &&
-        ((m.stuck = 0),
-        (m.escape = 0.52),
-        (m.ai = k < 0 ? -1 : 1),
-        (m.think = 0)),
-      m.escape > 0)
-    )
-      ((m.escape -= w), t.drive(m, -0.84, -m.ai, !1, w));
-    else {
-      let P = Math.abs(k) > 0.72 || S,
-        E = A
-          ? 0
-          : S
-            ? 0.23
-            : Math.abs(k) > 1.5
-              ? 0.33
-              : P
-                ? 0.55
-                : 0.72 + T * 0.23;
-      t.drive(
-        m,
-        E,
-        t.clamp(k * 2.25, -1, 1),
-        !P && T > 0.8 && M > 23 && v === z,
-        w,
-        Math.abs(k) > 1.15 && T > 0.6,
-      );
-    }
-    (m.defAmmo > 0 &&
-      M < 8 &&
-      Math.abs(t.angle(Math.atan2(g.x - m.x, g.z - m.z) - m.a)) > 2.4 &&
-      Math.random() < w * 2 * T &&
-      t.deployTrap(m),
-      !(m.style === 2 && m.specialTime > 1 && M > 7) &&
-        M < 34 &&
-        Math.abs(t.angle(Math.atan2(g.x - m.x, g.z - m.z) - m.a)) <
-          0.14 + T * 0.12 &&
-        Math.random() < w * (4 + T * 13) &&
-        t.fire(m));
-  }
-  Object.assign(t, {
-    makeGrid: a,
-    nearestNode: l,
-    sight: e,
-    routePoint: u,
-    steerGoal: y,
-    bot: b,
-  });
-}
-function Jt(t) {
-  function o(c, i, r, a, l, e) {
-    let f = e;
-    for (let u of t.obstacles) {
-      if (l >= u[4] + 0.1) continue;
-      let y = 0,
-        b = f;
-      for (let [m, w, g, x] of [
-        [c, r, u[0] - u[2] / 2 - 0.15, u[0] + u[2] / 2 + 0.15],
-        [i, a, u[1] - u[3] / 2 - 0.15, u[1] + u[3] / 2 + 0.15],
-      ])
-        if (Math.abs(w) < 1e-8) {
-          if (m < g || m > x) {
-            y = 1 / 0;
-            break;
-          }
-        } else {
-          let d = (g - m) / w,
-            C = (x - m) / w;
-          ((y = Math.max(y, Math.min(d, C))),
-            (b = Math.min(b, Math.max(d, C))));
-        }
-      y <= b && y >= 0 && (f = Math.min(f, y));
-    }
-    for (let u of t.ramps) {
-      let y = t.bridgeLocal(u, c, i),
-        b = r * Math.cos(u.a) - a * Math.sin(u.a),
-        m = r * Math.sin(u.a) + a * Math.cos(u.a),
-        w = -u.l + 2 * u.l * t.clamp((l - 0.06) / u.h, 0, 1);
-      if (l > u.h + 0.06) continue;
-      let g = 0,
-        x = f;
-      for (let [d, C, z, v] of [
-        [y.u, b, -u.w / 2, u.w / 2],
-        [y.v, m, w, u.l],
-      ])
-        if (Math.abs(C) < 1e-8) {
-          if (d < z || d > v) {
-            g = 1 / 0;
-            break;
-          }
-        } else {
-          let k = (z - d) / C,
-            M = (v - d) / C;
-          ((g = Math.max(g, Math.min(k, M))),
-            (x = Math.min(x, Math.max(k, M))));
-        }
-      g <= x && g >= 0 && (f = Math.min(f, g));
-    }
-    for (let [u, y] of [
-      [c, r],
-      [i, a],
-    ])
-      if (Math.abs(y) > 1e-8) {
-        let b = ((y > 0 ? t.LIMIT + 2 : -t.LIMIT - 2) - u) / y;
-        b >= 0 && (f = Math.min(f, b));
-      }
-    return f;
-  }
-  function n(c, i, r, a, l) {
-    let e = l.x - c,
-      f = l.z - i,
-      u = e * r + f * a,
-      y = e * e + f * f - u * u;
-    if (y > 1.4 * 1.4 || u < -1.4) return 1 / 0;
-    let b = Math.sqrt(Math.max(0, 1.4 * 1.4 - y));
-    return u + b < 0 ? 1 / 0 : Math.max(0, u - b);
-  }
-  Object.assign(t, { rayWall: o, rayEnemy: n });
-}
 // The dedicated runtime sends state only. Guest presentation lives in app/client.js.
 function te(t) {
   let ss = 0;
@@ -2438,8 +2161,8 @@ function createSimulation(config, players, clock = () => performance.now()) {
   Ft(t);
   Nt(t);
   qt(t);
-  Ut(t);
-  Jt(t);
+  installBots(t);
+  combat.rays(t);
   te(t);
   for (const p of players) {
     t.peers.set(p.id, {

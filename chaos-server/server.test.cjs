@@ -539,10 +539,10 @@ test("ram requires closing velocity, one strike per contact window, no team dama
 test("bots have the same readiness constraints as humans", () => {
   const { sim, a } = trial(1);
   sim.bot(a, 1 / 60);
-  rules.bot(sim, a, 100);
+  rules.activate(sim, a);
   assert.ok(a.specialTime > 0);
   rules.interrupt(a);
-  rules.bot(sim, a, 100);
+  rules.activate(sim, a);
   assert.equal(a.specialTime, 0);
 });
 test("snapshot reports the actual age of the last applied input", () => {
@@ -558,4 +558,142 @@ test("snapshot reports the actual age of the last applied input", () => {
   sim.update(1 / 60);
   sim.broadcastState(0.05);
   assert.equal(v.at(-1).prediction.held, 0);
+});
+
+function fixture() {
+  const { sim, a, b } = trial(1);
+  sim.obstacles = [];
+  sim.ramps = [];
+  sim.bridges = [];
+  sim.crates = [];
+  sim.boostPads = [];
+  sim.makeGrid();
+  Object.assign(a, { x: 0, z: 0, y: 0, a: 0, cd: 0, vx: 0, vz: 4, speed: 4 });
+  Object.assign(b, { x: 0, z: 12, y: 0, a: Math.PI, vx: 0, vz: 0 });
+  return { sim, a, b };
+}
+test("unproductive pursuit commits to a tangent, while effective circling is allowed", () => {
+  for (const scoring of [false, true]) {
+    const { sim, a } = fixture();
+    sim.drive = () => {};
+    sim.fire = () => {};
+    for (let i = 0; i < 85; i++) {
+      sim.elapsed = i / 60;
+      a.a = i * 0.055;
+      a.x = 3 * Math.cos(a.a);
+      a.z = 3 * Math.sin(a.a);
+      if (scoring && i % 15 === 0) a.damageDone++;
+      sim.bot(a, 1 / 60);
+    }
+    assert.equal(a.brain.state === "escape", !scoring);
+    if (!scoring) {
+      const goal = a.brain.goal;
+      assert.ok(a.brain.escapeCD > sim.elapsed + 1);
+      sim.elapsed += 0.2;
+      sim.bot(a, 1 / 60);
+      assert.equal(a.brain.goal, goal);
+    }
+  }
+});
+test("blocked kart reverses then commits to a new approach", () => {
+  const { sim, a } = fixture();
+  sim.obstacles = [[0, 2.5, 8, 1, 4]];
+  sim.makeGrid();
+  a.vz = 0;
+  let reverse = 0;
+  sim.drive = (c, throttle) => {
+    if (throttle < 0) reverse++;
+  };
+  for (let i = 0; i < 72; i++) {
+    sim.elapsed = i / 60;
+    sim.bot(a, 1 / 60);
+  }
+  assert.ok(reverse > 10);
+  assert.equal(a.brain.state, "escape");
+});
+test("line of sight, cloak and teammate screening prevent inappropriate fire", () => {
+  const { sim, a, b } = fixture();
+  sim.drive = () => {};
+  sim.obstacles = [[0, 5, 4, 1, 5]];
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, null);
+  sim.obstacles = [];
+  b.style = 2;
+  b.specialTime = 1;
+  sim.elapsed = 0.3;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, null);
+  b.revealTime = 0.5;
+  sim.elapsed = 0.6;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, b);
+  const ally = { ...a, i: 2, z: 6, brain: null };
+  sim.cars.push(ally);
+  a.z = 2;
+  sim.elapsed = 0.96;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.shotsFired, 0);
+  ally.x = 11;
+  sim.elapsed = 1.2;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.shotsFired, 1);
+});
+test("target lock resists distractions and expires on concealment", () => {
+  const { sim, a, b } = fixture();
+  sim.drive = () => {};
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, b);
+  const second = { ...b, i: 3, z: 4 };
+  sim.cars.push(second);
+  sim.elapsed = 0.25;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, b);
+  b.style = 2;
+  b.specialTime = 2;
+  sim.bot(a, 1 / 60);
+  assert.equal(a.brain.target, second);
+});
+test("cover inside the muzzle segment stops shots, spent pickups fall back immediately", () => {
+  const { sim, a, b } = fixture();
+  Object.assign(a, { weapon: "Rocket", ammo: 1 });
+  sim.obstacles = [[0, 1.54, 5, 0.12, 4]];
+  sim.fire(a);
+  assert.equal(a.weapon, "Blaster");
+  assert.equal(a.ammo, Infinity);
+  assert.equal(a.cd, 0.85);
+  sim.update(1 / 60);
+  assert.equal(sim.shots.length, 0);
+  assert.equal(b.hp, 100);
+});
+test("healthy drivers leave repair for others and camped team spawns choose a safe start", () => {
+  const { sim, a, b } = fixture(),
+    combat = require("./combat.cjs");
+  assert.equal(combat.useful(sim, a, { kind: "Repair" }), false);
+  a.hp = 48;
+  assert.ok(combat.useful(sim, a, { kind: "Repair" }));
+  sim.cars.push({ ...a, i: 2, x: 30 });
+  b.z = 0;
+  assert.deepEqual(
+    combat.spawn(sim, a, (i) => [i * 10, 0]),
+    [20, 0],
+  );
+});
+test("four gameplay weapons share damage, cooldown and ammo rules", () => {
+  for (const [name, v, damage, delay, count] of [
+    ["Blaster", 48, 20, 0.27, 1],
+    ["Rocket", 29, 60, 0.85, 1],
+    ["Rapid", 56, 11, 0.115, 1],
+    ["Scatter", 48, 13, 0.65, 5],
+  ]) {
+    const { sim, a } = fixture();
+    a.weapon = name;
+    a.ammo = 3;
+    sim.fire(a);
+    sim.fire(a);
+    assert.equal(sim.shots.length, count);
+    assert.equal(a.ammo, 2);
+    assert.equal(a.cd, delay);
+    assert.equal(sim.shots[0].damage, damage);
+    assert.equal(sim.shots[0].v, v);
+  }
 });

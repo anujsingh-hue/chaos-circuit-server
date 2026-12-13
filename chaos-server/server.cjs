@@ -58,14 +58,17 @@ const fields = {
   floaters: "x z y n t",
 };
 for (const k in fields) fields[k] = fields[k].split(" ");
+const layout = Object.entries(fields);
 function pack(m) {
   const out = { ...m, compact: 3 };
-  for (const [key, keys] of Object.entries(fields)) {
+  for (const [key, keys] of layout) {
     if (!Array.isArray(m[key])) continue;
     out[key] = m[key].map((o) =>
       keys.map((k) => {
         const v = o[k];
-        return typeof v === "number"
+        return (key !== "cars" || k === "holdTime") &&
+          key !== "shots" &&
+          typeof v === "number"
           ? Math.round(v * 1000) / 1000
           : (v ?? null);
       }),
@@ -81,10 +84,15 @@ const handling = require("./handling.cjs");
 // R1 frame = uint32 LE compressed length, one shared zlib JSON block, personal JSON.
 // Older clients and controls always use JSON text. No cross-frame dictionary.
 function compactState(payload, binary) {
-  const { prediction, medals, streak, human, ...common } = payload;
+  const { prediction, medals, streak, human } = payload;
   let frame = packedFrames.get(payload.cars);
   if (!frame) {
-    frame = { json: JSON.stringify(pack(common)) };
+    const common = pack(payload);
+    delete common.prediction;
+    delete common.medals;
+    delete common.streak;
+    delete common.human;
+    frame = { json: JSON.stringify(common) };
     packedFrames.set(payload.cars, frame);
   }
   const tail = JSON.stringify({ prediction, medals, streak, human });
@@ -95,7 +103,12 @@ function compactState(payload, binary) {
       frame.block.writeUInt32LE(compressed.length);
       compressed.copy(frame.block, 4);
     }
-    return Buffer.concat([frame.block, Buffer.from(tail)]);
+    const data = Buffer.allocUnsafe(
+      frame.block.length + Buffer.byteLength(tail),
+    );
+    frame.block.copy(data);
+    data.write(tail, frame.block.length);
+    return data;
   }
   return tail === "{}"
     ? frame.json
@@ -148,6 +161,10 @@ function send(p, m) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
   if (m.type === "state" && !m.ended) {
     const now = performance.now();
+    if (ws.bufferedAmount > 262144) {
+      ws.close(1013, "Slow connection");
+      return false;
+    }
     if (ws.bufferedAmount > 24576) {
       p.dropped++;
       metrics.drops++;
@@ -316,6 +333,14 @@ function enter(p, m, create) {
   });
   roster(r);
 }
+function updateRules(r, raw) {
+  const next = config(raw);
+  if (Object.keys(next).every((k) => r.config[k] === next[k])) return false;
+  r.config = next;
+  for (const v of r.players.values()) v.ready = v.id === r.owner;
+  roster(r);
+  return true;
+}
 function start(p, r) {
   if (r.owner !== p.id || r.phase === "playing") return;
   const drivers = [...r.players.values()].filter((v) => !v.spectator),
@@ -326,7 +351,7 @@ function start(p, r) {
   if (drivers.length > n) return reject(p, "Select a larger mode");
   if (r.config.humanOnly && drivers.length !== n)
     return reject(p, "This match requires " + n + " human drivers");
-  if (r.phase === "lobby" && drivers.some((v) => v.id !== r.owner && !v.ready))
+  if (drivers.some((v) => v.id !== r.owner && !v.ready))
     return reject(p, "Waiting for drivers to ready up");
   const slots = Array.from({ length: n }, (_, i) => i);
   drivers.sort(
@@ -412,10 +437,24 @@ function message(p, m) {
   if (m.type === "leave") return remove(p);
   const r = p.room;
   if (!r) return;
+  if (m.type !== "input" && m.type !== "ability") {
+    const now = performance.now();
+    if (!p.controlAt || now - p.controlAt > 1000) {
+      p.controlAt = now;
+      p.controls = 0;
+    }
+    if (++p.controls > 18) return;
+  }
   const admin = p.id === r.owner;
   switch (m.type) {
     case "hello":
       if (r.phase === "lobby") {
+        if (
+          p.name === nickname(m.name) &&
+          p.style === Math.floor(clamp(Number(m.style), 0, 3)) &&
+          p.pref === pref(m.pref)
+        )
+          return;
         p.name = nickname(m.name);
         p.style = Math.floor(clamp(Number(m.style), 0, 3));
         p.pref = pref(m.pref);
@@ -423,20 +462,23 @@ function message(p, m) {
       }
       break;
     case "ready":
-      if (r.phase === "lobby" && !p.spectator) {
+      if (
+        r.phase === "lobby" &&
+        !p.spectator &&
+        p.ready !== (m.ready === true)
+      ) {
         p.ready = m.ready === true;
         roster(r);
       }
       break;
     case "configure":
       if (admin && r.phase === "lobby") {
-        r.config = config(m.config);
-        roster(r);
+        updateRules(r, m.config);
       }
       break;
     case "start":
       if (admin) {
-        if (m.config && r.phase !== "playing") r.config = config(m.config);
+        if (m.config && r.phase === "lobby") updateRules(r, m.config);
         start(p, r);
       }
       break;
@@ -450,7 +492,7 @@ function message(p, m) {
       }
       break;
     case "rematch":
-      if (r.phase === "ended") {
+      if (r.phase === "ended" && !p.spectator && !p.ready) {
         p.ready = true;
         roster(r);
       }
@@ -497,13 +539,22 @@ function message(p, m) {
       )
         return;
       p.lastInput = m.seq;
+      const prior = r.sim.remoteInputs.get(p.slot);
+      // Preserve a tap that starts and ends between two physics ticks.
+      const pending =
+        prior &&
+        prior.seq > 0 &&
+        prior.seq !== r.sim.cars[p.slot].inputAck &&
+        performance.now() - prior.at < 100;
       r.sim.remoteInputs.set(p.slot, {
         t: clamp(m.t, -1, 1),
         s: clamp(m.s, -1, 1),
         b: m.b === true,
         f: m.f === true,
+        tapFire: !!(pending && (prior.f || prior.tapFire)),
         d: m.d === true,
         trap: m.trap === true,
+        tapTrap: !!(pending && (prior.trap || prior.tapTrap)),
         assist: !r.config.competitive && m.assist === true,
         at: performance.now(),
         seq: m.seq,
@@ -632,7 +683,9 @@ wss.on("connection", (ws) => {
         },
       });
       roster(room);
-      if (room.sim) room.sim.broadcastState(0.05);
+      // The next scheduled snapshot carries the current ACK. A reconnect
+      // must not force a room-wide broadcast or advance the snapshot clock.
+      if (room.sim && room.phase === "ended") room.sim.broadcastState(0.05);
       return;
     }
     try {
@@ -725,6 +778,7 @@ const loop = setInterval(() => {
         }
         if (!r.sim.active) {
           r.phase = "ended";
+          for (const v of r.players.values()) v.ready = v.id === r.owner;
           r.debt = 0;
           roster(r);
         }
