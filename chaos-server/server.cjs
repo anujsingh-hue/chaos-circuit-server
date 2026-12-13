@@ -63,16 +63,24 @@ function pack(m) {
   const out = { ...m, compact: 3 };
   for (const [key, keys] of layout) {
     if (!Array.isArray(m[key])) continue;
-    out[key] = m[key].map((o) =>
-      keys.map((k) => {
-        const v = o[k];
-        return (key !== "cars" || k === "holdTime") &&
-          key !== "shots" &&
-          typeof v === "number"
-          ? Math.round(v * 1000) / 1000
-          : (v ?? null);
-      }),
-    );
+    const items = m[key],
+      rows = [];
+    const rounded = key !== "cars" && key !== "shots";
+    for (let j = 0; j < items.length; j++) {
+      const entry = items[j],
+        row = [];
+      for (let k = 0; k < keys.length; k++) {
+        const field = keys[k],
+          value = entry[field];
+        row.push(
+          (rounded || field === "holdTime") && typeof value === "number"
+            ? Math.round(value * 1000) / 1000
+            : (value ?? null),
+        );
+      }
+      rows.push(row);
+    }
+    out[key] = rows;
   }
   return out;
 }

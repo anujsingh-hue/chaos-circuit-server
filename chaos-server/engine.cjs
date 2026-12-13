@@ -968,6 +968,15 @@ function Lt(t) {
       (a.cd = 0.3),
       (a.dead = 0));
   }
+  // Keep order and reuse the working array. Snapshots serialize synchronously.
+  function compact(list, key) {
+    let n = 0;
+    for (let j = 0; j < list.length; j++) {
+      const item = list[j];
+      if (item[key] > 0) list[n++] = item;
+    }
+    list.length = n;
+  }
   function r(a) {
     if (
       !t.spectating &&
@@ -993,9 +1002,9 @@ function Lt(t) {
       (t.damageTimer = Math.max(0, t.damageTimer - a)),
       (t.shake = Math.max(0, t.shake - a)));
     for (let e of t.feed) e.t -= a;
-    t.feed = t.feed.filter((e) => e.t > 0);
+    compact(t.feed, "t");
     for (let e of t.floaters) ((e.t -= a), (e.y += a * 1.5));
-    t.floaters = t.floaters.filter((e) => e.t > 0);
+    compact(t.floaters, "t");
     for (let e of t.cars) {
       if (t.overdrive) {
         $t(t, e, a, e.pendingAbility || "");
@@ -1029,6 +1038,8 @@ function Lt(t) {
       } else t.bot(e, a);
       for (let f of t.boostPads)
         e.padCD <= 0 &&
+          Math.abs(e.x - f.x) < 2.4 &&
+          Math.abs(e.z - f.z) < 2.4 &&
           e.y - t.groundAt(e.x, e.z) < 0.8 &&
           t.dist(e, f) < 2.4 &&
           ((e.padCD = 4),
@@ -1037,6 +1048,8 @@ function Lt(t) {
           e === t.me && o("BOOST PAD"));
       for (let f of t.crates)
         f.t <= 0 &&
+          Math.abs(e.x - f.x) < 2.3 &&
+          Math.abs(e.z - f.z) < 2.3 &&
           combat.useful(t, e, f) &&
           Math.abs(e.y - (f.y || 0)) < 1.2 &&
           t.dist(e, f) < 2.3 &&
@@ -1061,6 +1074,7 @@ function Lt(t) {
           y = t.cars[f];
         if (u.dead > 0 || y.dead > 0 || Math.abs((u.y || 0) - (y.y || 0)) > 1.1)
           continue;
+        if (Math.abs(u.x - y.x) >= 2.3 || Math.abs(u.z - y.z) >= 2.3) continue;
         let b = t.dist(u, y);
         if (b < 2.3 && b > 0.001) {
           let m = (u.x - y.x) / b,
@@ -1112,7 +1126,7 @@ function Lt(t) {
             break;
           }
       }
-    t.traps = t.traps.filter((e) => e.life > 0);
+    compact(t.traps, "life");
     for (let e of t.crates) e.t = Math.max(0, e.t - a);
     for (let e of t.shots) {
       ((e.life -= a),
@@ -1154,14 +1168,14 @@ function Lt(t) {
             e.y || 0,
           )));
     }
-    t.shots = t.shots.filter((e) => e.life > 0);
+    compact(t.shots, "life");
     for (let e of t.fx)
       ((e.life -= a),
         (e.x += e.vx * a),
         (e.z += e.vz * a),
         (e.y = Math.max(0.1, e.y + e.vy * a)),
         (e.vy -= 9 * a));
-    t.fx = t.fx.filter((e) => e.life > 0);
+    compact(t.fx, "life");
     let l =
       t.settings.quality === "low"
         ? 100
@@ -1902,6 +1916,10 @@ function qt(t) {
 }
 // The dedicated runtime sends state only. Guest presentation lives in app/client.js.
 function te(t) {
+  const quantize = (v) =>
+    Number.isFinite(v) ? Math.round(v * 1000) / 1000 : v;
+  const hundredths = (v) =>
+    Number.isFinite(v) ? Math.round(v * 100) / 100 : v;
   let ss = 0;
   function o(p) {
     let c = performance.now();
@@ -1947,22 +1965,22 @@ function te(t) {
         i: r.i,
         team: r.team,
         name: r.name,
-        x: r.x,
-        z: r.z,
-        a: r.a,
-        y: r.y,
-        pitch: r.pitch,
-        bank: r.bank || 0,
+        x: quantize(r.x),
+        z: quantize(r.z),
+        a: quantize(r.a),
+        y: quantize(r.y),
+        pitch: quantize(r.pitch),
+        bank: quantize(r.bank || 0),
         airborne: !!r.airborne,
         travel: Math.round((r.travel || 0) * 1e3) / 1e3,
         loadPitch: Math.round((r.loadPitch || 0) * 1e3) / 1e3,
-        roll: r.roll,
+        roll: quantize(r.roll),
         rampId: r.rampId,
         bridge: r.bridge,
         style: r.style,
-        speed: r.speed,
-        spin: r.spin,
-        steer: r.steer,
+        speed: quantize(r.speed),
+        spin: quantize(r.spin),
+        steer: quantize(r.steer),
         boosting: r.boosting,
         handbrake: r.handbrake,
         hp: r.hp,
@@ -1974,21 +1992,21 @@ function te(t) {
         assists: r.assists,
         captures: r.captures,
         holdTime: r.holdTime,
-        dead: r.dead,
-        shield: r.shield,
-        nitro: r.nitro,
+        dead: quantize(r.dead),
+        shield: quantize(r.shield),
+        nitro: quantize(r.nitro),
         weapon: r.weapon,
         ammo: Number.isFinite(r.ammo) ? r.ammo : -1,
         color: r.color,
         hitSeq: r.hitSeq || 0,
         damageSeq: r.damageSeq || 0,
-        attackX: r.attackX,
-        attackZ: r.attackZ,
+        attackX: quantize(r.attackX),
+        attackZ: quantize(r.attackZ),
         defense: r.defense,
         defAmmo: r.defAmmo,
-        trapCD: r.trapCD,
-        oil: r.oil,
-        emp: r.emp,
+        trapCD: quantize(r.trapCD),
+        oil: quantize(r.oil),
+        emp: quantize(r.emp),
       })),
       traps: t.traps.map((r) => ({
         x: r.x,
@@ -2001,7 +2019,13 @@ function te(t) {
       crates: t.crates.map((r) => r.t),
       shots: t.shots
         .slice(0, 110)
-        .map((r) => ({ x: r.x, z: r.z, y: r.y, a: r.a, kind: r.kind })),
+        .map((r) => ({
+          x: hundredths(r.x),
+          z: hundredths(r.z),
+          y: hundredths(r.y),
+          a: hundredths(r.a),
+          kind: r.kind,
+        })),
       fx: t.fx.slice(-40),
       flags: t.flags,
       zones: t.zones,
@@ -2012,31 +2036,6 @@ function te(t) {
       floaters: t.floaters.slice(0, 20),
       ended: !t.active,
     };
-    for (let r of i.cars)
-      for (let k of [
-        "x",
-        "y",
-        "z",
-        "a",
-        "pitch",
-        "bank",
-        "roll",
-        "speed",
-        "spin",
-        "steer",
-        "attackX",
-        "attackZ",
-        "nitro",
-        "shield",
-        "dead",
-        "oil",
-        "emp",
-        "trapCD",
-      ])
-        Number.isFinite(r[k]) && (r[k] = Math.round(r[k] * 1000) / 1000);
-    for (let r of i.shots)
-      for (let k of ["x", "y", "z", "a"])
-        Number.isFinite(r[k]) && (r[k] = Math.round(r[k] * 100) / 100);
     for (let r of t.peers.values()) {
       if (r.spectator) {
         t.send(r.conn, i);

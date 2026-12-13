@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server.cjs",
+    "start": "node --v8-pool-size=1 --max-opt=2 server.cjs",
     "test": "node --test server.test.cjs"
   },
   "dependencies": {
