@@ -232,6 +232,21 @@ test(
         (m) => m.type === "state" && m.stateSeq > after.stateSeq,
       );
       assert.equal(later.prediction.ack, 2);
+      // Simulate ~180 ms of overdue simulation without blocking the test runner.
+      const room = rooms.get(welcome.room);
+      const prevTime = room.sim.elapsed;
+      room.last -= 180;
+      const resumed = await b.wait(
+        (m) => m.type === "state" && m.elapsed > prevTime,
+      );
+      assert.ok(
+        resumed.elapsed - prevTime >= 0.16,
+        "skip stale intermediate frames",
+      );
+      assert.equal(resumed.prediction.ack, 2);
+      assert.ok(resumed.serverGap >= 179, "publish the full scheduler gap");
+      assert.ok(room.debt < 1 / 60);
+      assert.equal(room.phase, "playing");
 
       // A new opted-in client resumes within grace, without restarting the game.
       const x = connect(),

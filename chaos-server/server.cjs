@@ -83,11 +83,13 @@ const { deflateSync } = require("node:zlib");
 const handling = require("./handling.cjs");
 // R1 frame = uint32 LE compressed length, one shared zlib JSON block, personal JSON.
 // Older clients and controls always use JSON text. No cross-frame dictionary.
-function compactState(payload, binary) {
-  const { prediction, medals, streak, human } = payload;
+function compactState(payload, binary, room, streak) {
+  const { prediction, medals, human } = payload;
   let frame = packedFrames.get(payload.cars);
   if (!frame) {
     const common = pack(payload);
+    common.serverHz = room?.hz ?? 60;
+    common.serverGap = room?.gap ?? 0;
     delete common.prediction;
     delete common.medals;
     delete common.streak;
@@ -114,12 +116,38 @@ function compactState(payload, binary) {
     ? frame.json
     : frame.json.slice(0, -1) + "," + tail.slice(1);
 }
+// Runtime counters cover the service, not any particular driver.
+const { readFile } = require("node:fs");
+let prevCPU = process.cpuUsage(),
+  quotaBase = null,
+  cgroupAvailable = true;
+function sampleQuota(done) {
+  if (!cgroupAvailable) return done(null);
+  readFile("/sys/fs/cgroup/cpu.stat", "utf8", (err, raw) => {
+    if (err) {
+      cgroupAvailable = false;
+      return done(null);
+    }
+    const periods = /^nr_throttled (\d+)/m.exec(raw),
+      duration = /^throttled_usec (\d+)/m.exec(raw);
+    if (periods && duration)
+      return done({ count: +periods[1], us: +duration[1] });
+    cgroupAvailable = false;
+    done(null);
+  });
+}
+
 const metrics = {
   steps: 0,
   snapshots: 0,
   bytes: 0,
   drops: 0,
   maxDelay: 0,
+  simMax: 0,
+  sendMax: 0,
+  late: 0,
+  maxBatch: 0,
+  discarded: 0,
   frames: 0,
   roomSeconds: 0,
   stamp: performance.now(),
@@ -129,28 +157,50 @@ function report() {
   const now = performance.now(),
     secs = (now - metrics.stamp) / 1000,
     active = [...rooms.values()].filter((r) => r.phase === "playing");
-  if (metrics.frames || active.length)
-    console.log(
-      "NET5 " +
-        JSON.stringify({
-          activeRooms: active.length,
-          physicsSteps: metrics.steps,
-          averageRoomTickHz: Math.round(
-            metrics.steps / Math.max(0.001, metrics.roomSeconds),
-          ),
-          schedulerMaxGapMs: Math.round(metrics.maxDelay),
-          snapshots: metrics.snapshots,
-          outKiB: Math.round(metrics.bytes / 1024),
-          bufferDrops: metrics.drops,
-          periodSec: Math.round(secs),
-        }),
-    );
+  const cpu = process.cpuUsage(),
+    used = cpu.user + cpu.system - prevCPU.user - prevCPU.system;
+  prevCPU = cpu;
+  if (metrics.frames || active.length) {
+    const reportData = {
+      activeRooms: active.length,
+      physicsSteps: metrics.steps,
+      averageRoomTickHz: Math.round(
+        metrics.steps / Math.max(0.001, metrics.roomSeconds),
+      ),
+      schedulerMaxGapMs: Math.round(metrics.maxDelay),
+
+      cpuCores: +(used / (secs * 1e6)).toFixed(4),
+      tickMaxMs: +metrics.simMax.toFixed(2),
+      snapshotMaxMs: +metrics.sendMax.toFixed(2),
+      gapsOver35: metrics.late,
+      stepsPerTurnMax: metrics.maxBatch,
+      discardedMs: Math.round(metrics.discarded * 1000),
+      snapshots: metrics.snapshots,
+      outKiB: Math.round(metrics.bytes / 1024),
+      bufferDrops: metrics.drops,
+      periodSec: Math.round(secs),
+    };
+    // Keep cgroup deltas aligned with the same reporting window as the gaps.
+    sampleQuota((current) => {
+      if (current && quotaBase) {
+        reportData.throttleEvents = current.count - quotaBase.count;
+        reportData.throttleMs = Math.round((current.us - quotaBase.us) / 1000);
+      }
+      quotaBase = current;
+      console.log("NET5 " + JSON.stringify(reportData));
+    });
+  }
   Object.assign(metrics, {
     steps: 0,
     snapshots: 0,
     bytes: 0,
     drops: 0,
     maxDelay: 0,
+    simMax: 0,
+    sendMax: 0,
+    late: 0,
+    maxBatch: 0,
+    discarded: 0,
     frames: 0,
     roomSeconds: 0,
     stamp: now,
@@ -187,22 +237,23 @@ function send(p, m) {
     return false;
   }
   try {
-    let payload = m;
+    let data;
     if (m.type === "state") {
       const r = p.room;
-      payload = {
-        ...m,
-        serverHz: r?.hz ?? 60,
-        serverGap: r?.gap ?? 0,
-        ...(p.resumeEnabled && !p.spectator && r?.sim
-          ? { streak: r.sim.cars[p.slot]?.streak ?? 0 }
-          : {}),
-      };
-    }
-    const data =
-      m.type === "state" && p.wire === 3
-        ? compactState(payload, p.binary && !m.ended)
-        : JSON.stringify(payload);
+      const streak =
+        p.resumeEnabled && !p.spectator && r?.sim
+          ? (r.sim.cars[p.slot]?.streak ?? 0)
+          : undefined;
+      data =
+        p.wire === 3
+          ? compactState(m, p.binary && !m.ended, r, streak)
+          : JSON.stringify({
+              ...m,
+              serverHz: r?.hz ?? 60,
+              serverGap: r?.gap ?? 0,
+              streak,
+            });
+    } else data = JSON.stringify(m);
     ws.send(data);
     if (m.type === "state") {
       p.lastStateAt = performance.now();
@@ -396,6 +447,14 @@ function start(p, r) {
     r.debt = 0;
     r.last = performance.now();
     r.snapDebt = 0;
+    r.snapshotAt = r.last;
+    if (!loop) {
+      if (!metrics.frames)
+        sampleQuota((value) => {
+          quotaBase = value;
+        });
+      schedule(r.last + STEP * 1000);
+    }
     r.hz = 60;
     r.gap = 0;
     r.tickCount = 0;
@@ -745,32 +804,66 @@ const heartbeat = setInterval(() => {
   for (const ws of wss.clients) ws.heartbeat();
 }, 15000);
 heartbeat.unref();
-const loop = setInterval(() => {
+// Node truncates fractional intervals. Anchor wakeups to simulation time
+// and yield between catch-up batches so input processing is never starved.
+let loop = null,
+  closed = false;
+function schedule(deadline) {
+  if (closed || !Number.isFinite(deadline)) return;
+  loop = setTimeout(run, Math.max(1, Math.ceil(deadline - performance.now())));
+  loop.unref();
+}
+function run() {
+  loop = null;
+  let deadline = Infinity;
   const now = performance.now();
   for (const r of rooms.values())
     if (r.phase === "playing" && r.sim) {
       try {
-        const gap = now - r.last,
-          dt = Math.min(0.25, Math.max(0, gap / 1000));
+        const gap = Math.max(0, now - r.last),
+          dt = gap / 1000;
+        if (r.debt + dt + 1e-8 < STEP) {
+          deadline = Math.min(deadline, r.last + (STEP - r.debt) * 1000);
+          continue;
+        }
         r.last = now;
+        metrics.discarded += Math.max(0, r.debt + dt - 0.25);
         r.debt = Math.min(0.25, r.debt + dt);
-        let steps = 0;
         metrics.frames++;
-        metrics.roomSeconds += gap / 1000;
+        metrics.roomSeconds += dt;
+        if (gap > 35) metrics.late++;
         metrics.maxDelay = Math.max(metrics.maxDelay, gap);
-        r.gap = Math.max(gap, (r.gap || 0) * 0.96);
-        while (r.debt + 1e-8 >= STEP && steps < 10 && r.sim.active) {
+        r.gap = Math.max(gap, r.gap);
+        let steps = 0;
+        while (r.debt + 1e-8 >= STEP && steps < 3 && r.sim.active) {
+          const start = performance.now();
           r.sim.update(STEP);
+          metrics.simMax = Math.max(metrics.simMax, performance.now() - start);
           r.debt -= STEP;
           steps++;
           metrics.steps++;
           r.tickCount++;
         }
+        metrics.maxBatch = Math.max(metrics.maxBatch, steps);
         r.snapDebt += steps;
-        if (r.snapDebt >= 3 || !r.sim.active) {
-          r.snapDebt %= 3;
+        // Do not send stale intermediate catch-up states, or two world frames
+        // back to back after a missed deadline. Always deliver final scores.
+        if (
+          !r.sim.active ||
+          (r.debt + 1e-8 < STEP && r.snapDebt >= 3 && now - r.snapshotAt >= 32)
+        ) {
+          r.snapDebt = 0;
+          const start = performance.now();
+          r.snapshotAt = start;
           r.sim.broadcastState(0.05);
+          r.gap = 0; // Reset only after publishing the true peak, including catch-up.
+          metrics.sendMax = Math.max(
+            metrics.sendMax,
+            performance.now() - start,
+          );
         }
+        if (r.sim.active)
+          deadline = Math.min(deadline, r.last + (STEP - r.debt) * 1000);
         if (now - r.tickStamp >= 1000) {
           r.hz = Math.round((r.tickCount * 1000) / (now - r.tickStamp));
           r.tickCount = 0;
@@ -791,8 +884,8 @@ const loop = setInterval(() => {
         roster(r);
       }
     }
-}, 1000 / 60);
-loop.unref();
+  schedule(deadline);
+}
 const reporting = setInterval(report, 10000);
 reporting.unref();
 server.listen(Number(process.env.PORT || 10000), "0.0.0.0", () =>
@@ -803,7 +896,8 @@ server.listen(Number(process.env.PORT || 10000), "0.0.0.0", () =>
 function shutdown() {
   for (const r of rooms.values())
     for (const p of r.players.values()) clearTimeout(p.detachTimer);
-  clearInterval(loop);
+  closed = true;
+  clearTimeout(loop);
   clearInterval(heartbeat);
   clearInterval(reporting);
   for (const ws of wss.clients) ws.terminate();
