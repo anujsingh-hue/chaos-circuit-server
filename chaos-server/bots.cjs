@@ -1,4 +1,5 @@
 "use strict";
+const arsenal = require("./arsenal.cjs");
 const handling = require("./handling.cjs");
 const { weapons } = require("./combat.cjs");
 module.exports = function installBots(t) {
@@ -44,6 +45,7 @@ module.exports = function installBots(t) {
         }
       n[m] = Number(x);
     }
+    arsenal.start(t, n);
   }
   function l(m, w) {
     let g = r(m, w);
@@ -325,8 +327,73 @@ module.exports = function installBots(t) {
         (s.state === "collect" && s.goal.t <= 0 && d > 6))
     )
       return;
+    if (
+      enemy &&
+      (c.orbitReady || c.orbit > 0) &&
+      !(t.objective === "ctf" && t.flags[1 - c.team].carrier === c.i) &&
+      d < 14 &&
+      s.escapeCD <= t.elapsed &&
+      enemy.shield < 0.4 &&
+      visible(c, enemy, d)
+    ) {
+      const facing =
+        Math.cos(c.a) * (enemy.z - c.z) + Math.sin(c.a) * (enemy.x - c.x);
+      if (d < 5 && facing < 0.5) {
+        set(c, s, "escape", exit(c, s, s.side), 0.85);
+        s.escapeCD = t.elapsed + 1.6;
+        return;
+      }
+      if (s.state !== "pass" || s.until <= t.elapsed) {
+        const line = Math.atan2(enemy.x - c.x, enemy.z - c.z);
+        set(
+          c,
+          s,
+          "pass",
+          {
+            x: enemy.x + Math.sin(line) * 7 + Math.cos(line) * 2.6 * s.side,
+            z: enemy.z + Math.cos(line) * 7 - Math.sin(line) * 2.6 * s.side,
+          },
+          0.6,
+        );
+      }
+      return;
+    }
     const goal = objective(c, s);
     if (goal) {
+      // Only detour for supply on the route, never while carrying or contesting.
+      if (
+        t.mystery &&
+        d > 10 &&
+        !c.orbitReady &&
+        !c.orbit &&
+        !goal.contested &&
+        (t.objective !== "ctf" ||
+          (t.flags[1 - c.team].carrier !== c.i &&
+            t.flags[c.team].carrier < 0)) &&
+        (c.weapon === "Blaster" || c.hp < t.maxHealth * 0.6)
+      ) {
+        const straight = t.dist(c, goal);
+        let detour = 2.5,
+          nearby = null;
+        for (const b of t.crates) {
+          if (
+            b.t > 0 ||
+            Math.abs(c.y - b.y) > 1.1 ||
+            Math.abs(b.x - c.x) > 10 ||
+            Math.abs(b.z - c.z) > 10
+          )
+            continue;
+          const extra = t.dist(c, b) + t.dist(b, goal) - straight;
+          if (extra < detour) {
+            detour = extra;
+            nearby = b;
+          }
+        }
+        if (nearby) {
+          set(c, s, "collect", nearby, 0.55);
+          return;
+        }
+      }
       const guard =
         t.objective === "dom"
           ? goal.owner === c.team
@@ -339,6 +406,18 @@ module.exports = function installBots(t) {
     if (d > 9 || c.hp < t.maxHealth * 0.38)
       for (const f of t.crates) {
         if (f.t > 0 || Math.abs(c.y - f.y) > 1.2) continue;
+        if (t.mystery) {
+          if (c.orbitReady || c.orbit > 0) continue;
+          const score =
+            t.dist(c, f) -
+            (c.weapon === "Blaster" ? 4 : 0) -
+            (c.hp < t.maxHealth * 0.55 ? 3 : 0);
+          if (score < cost && score < 10) {
+            item = f;
+            cost = score;
+          }
+          continue;
+        }
         const heal =
           (f.kind === "Repair" && c.hp < t.maxHealth * 0.74) ||
           (f.kind === "Shield" && !c.shield);
@@ -654,6 +733,17 @@ module.exports = function installBots(t) {
         t.difficulty !== "easy",
     );
     if (!enemy || now < s.ready || d > 34 || c.emp > 0 || c.dead > 0) return;
+    if (c.orbitReady) {
+      if (
+        d < 5.6 &&
+        enemy.shield <= 0 &&
+        Math.abs(c.y - enemy.y) < 1.1 &&
+        visible(c, enemy, d) &&
+        !s.blocked
+      )
+        arsenal.activate(t, c);
+      return;
+    }
     if (
       c.defAmmo > 0 &&
       d < 8 &&

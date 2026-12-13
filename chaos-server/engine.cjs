@@ -1,4 +1,5 @@
 "use strict";
+const arsenal = require("./arsenal.cjs");
 const installBots = require("./bots.cjs"),
   combat = require("./combat.cjs");
 const handling = require("./handling.cjs");
@@ -929,6 +930,7 @@ function Lt(t) {
       (a.stuck = 0),
       (a.escape = 0));
     a.brain = null;
+    arsenal.reset(a);
     let l = combat.spawn(t, a, n);
     ((a.x = l[0]),
       (a.z = l[1]),
@@ -1032,7 +1034,9 @@ function Lt(t) {
             Number.isSafeInteger(f.seq) &&
             ((e.heldTicks = e.inputAck === f.seq ? (e.heldTicks || 0) + 1 : 0),
             (e.inputAck = f.seq)),
-          (f.f || f.tapFire) && t.fire(e, f.assist === !0),
+          t.mystery
+            ? arsenal.input(t, e, f)
+            : (f.f || f.tapFire) && t.fire(e, f.assist === !0),
           (f.trap || f.tapTrap) && t.deployTrap(e));
         f.tapFire = f.tapTrap = false;
       } else t.bot(e, a);
@@ -1046,27 +1050,37 @@ function Lt(t) {
           (e.driftKick = t.works && t.time <= t.elapsed ? 2 : 1.2),
           (e.nitro = Math.min(100, e.nitro + 20)),
           e === t.me && o("BOOST PAD"));
-      for (let f of t.crates)
-        f.t <= 0 &&
-          Math.abs(e.x - f.x) < 2.3 &&
-          Math.abs(e.z - f.z) < 2.3 &&
-          combat.useful(t, e, f) &&
-          Math.abs(e.y - (f.y || 0)) < 1.2 &&
-          t.dist(e, f) < 2.3 &&
-          ((f.t = 8),
-          ["Mine", "Oil", "EMP"].includes(f.kind)
-            ? ((e.defense = f.kind),
-              (e.defAmmo = 2),
-              e === t.me && o(f.kind.toUpperCase() + " TRAPS ACQUIRED \xB7 E"))
-            : f.kind === "Repair"
-              ? ((e.hp = Math.min(t.maxHealth, e.hp + 35)),
-                e === t.me && o("REPAIR +35 HP"))
-              : f.kind === "Shield"
-                ? ((e.shield = 5), e === t.me && o("SHIELD \xB7 5 SECONDS"))
-                : ((e.weapon = f.kind),
-                  (e.ammo = combat.weapons[f.kind].ammo),
-                  e === t.me && o(f.kind.toUpperCase() + " ACQUIRED")),
-          e === t.me && t.tone(780, 0.16));
+      if (t.mystery) {
+        for (const box of t.crates)
+          if (
+            box.t <= 0 &&
+            Math.abs(e.x - box.x) < 2.3 &&
+            arsenal.collect(t, e, box)
+          )
+            break;
+      } else
+        for (let f of t.crates)
+          f.t <= 0 &&
+            Math.abs(e.x - f.x) < 2.3 &&
+            Math.abs(e.z - f.z) < 2.3 &&
+            combat.useful(t, e, f) &&
+            Math.abs(e.y - (f.y || 0)) < 1.2 &&
+            t.dist(e, f) < 2.3 &&
+            ((f.t = 8),
+            ["Mine", "Oil", "EMP"].includes(f.kind)
+              ? ((e.defense = f.kind),
+                (e.defAmmo = 2),
+                e === t.me &&
+                  o(f.kind.toUpperCase() + " TRAPS ACQUIRED \xB7 E"))
+              : f.kind === "Repair"
+                ? ((e.hp = Math.min(t.maxHealth, e.hp + 35)),
+                  e === t.me && o("REPAIR +35 HP"))
+                : f.kind === "Shield"
+                  ? ((e.shield = 5), e === t.me && o("SHIELD \xB7 5 SECONDS"))
+                  : ((e.weapon = f.kind),
+                    (e.ammo = combat.weapons[f.kind].ammo),
+                    e === t.me && o(f.kind.toUpperCase() + " ACQUIRED")),
+            e === t.me && t.tone(780, 0.16));
     }
     for (let e = 0; e < t.cars.length; e++)
       for (let f = e + 1; f < t.cars.length; f++) {
@@ -1127,7 +1141,8 @@ function Lt(t) {
           }
       }
     compact(t.traps, "life");
-    for (let e of t.crates) e.t = Math.max(0, e.t - a);
+    if (t.mystery) arsenal.step(t, a);
+    else for (let e of t.crates) e.t = Math.max(0, e.t - a);
     for (let e of t.shots) {
       ((e.life -= a),
         (e.px = e.x),
@@ -1731,7 +1746,13 @@ function Nt(t) {
       (r.attackZ = l.z),
       r === t.me && (t.damageTimer = 1.25),
       (l.hitSeq = (l.hitSeq || 0) + 1),
-      t.floaters.push({ x: r.x, z: r.z, y: 2.6 + (r.y || 0), n: a, t: 0.8 }),
+      t.floaters.push({
+        x: r.x,
+        z: r.z,
+        y: 2.6 + (r.y || 0),
+        n: ram ? f : a,
+        t: 0.8,
+      }),
       l === t.me && ((t.hitMarker = 0.32), t.tone(820, 0.055, "sine", 0.025)),
       r === t.me && ((t.hitFlash = 0.2), t.tone(90, 0.12, "square", 0.025)),
       r.hp <= 0)
@@ -1739,6 +1760,7 @@ function Nt(t) {
       ((r.hp = 0),
         (r.dead = 2.2),
         handling.interrupt(r),
+        arsenal.reset(r),
         (r.boosting = !1),
         (r.speed = 0),
         (r.vx = 0),
@@ -2016,16 +2038,16 @@ function te(t) {
         arm: r.arm,
         life: r.life,
       })),
-      crates: t.crates.map((r) => r.t),
-      shots: t.shots
-        .slice(0, 110)
-        .map((r) => ({
-          x: hundredths(r.x),
-          z: hundredths(r.z),
-          y: hundredths(r.y),
-          a: hundredths(r.a),
-          kind: r.kind,
-        })),
+      ...(t.mystery
+        ? arsenal.snapshot(t, ss)
+        : { crates: t.crates.map((r) => r.t) }),
+      shots: t.shots.slice(0, 110).map((r) => ({
+        x: hundredths(r.x),
+        z: hundredths(r.z),
+        y: hundredths(r.y),
+        a: hundredths(r.a),
+        kind: r.kind,
+      })),
       fx: t.fx.slice(-40),
       flags: t.flags,
       zones: t.zones,
@@ -2044,6 +2066,8 @@ function te(t) {
       const car = t.cars[r.slot];
       if (!car) continue;
       const prediction = { ack: car.inputAck || 0, held: car.heldTicks || 0 };
+      if (t.mystery && car.loot && t.elapsed - car.lootAt < 1.5)
+        prediction.loot = car.loot;
       for (const k of [
         "vx",
         "vy",
@@ -2089,6 +2113,8 @@ function createSimulation(config, players, clock = () => performance.now()) {
   };
   const t = {
     authoritative: true,
+    arsenalVersion: config.arsenal === 1 ? 1 : 0,
+    lootRandom: config.lootRandom,
     specialVersion: config.special === 1 && !config.competitive ? 1 : 0,
     classVersion: config.classes === 1 && !config.competitive ? 1 : 0,
     $: (id) => {

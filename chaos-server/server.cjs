@@ -1,6 +1,6 @@
 "use strict";
 const http = require("node:http");
-const { randomBytes, randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID, randomInt } = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const { createSimulation, K } = require("./engine.cjs");
 const STEP = 1 / 60,
@@ -224,6 +224,7 @@ function send(p, m) {
       return false;
     }
     if (ws.bufferedAmount > 24576) {
+      if (m.crates?.length && p.room?.arsenal) p.room.sim.supplyDirty = true;
       p.dropped++;
       metrics.drops++;
       p.slowUntil = now + 1000;
@@ -235,6 +236,7 @@ function send(p, m) {
       now < (p.slowUntil || 0) &&
       now - (p.lastStateAt || 0) < 95
     ) {
+      if (m.crates?.length && p.room?.arsenal) p.room.sim.supplyDirty = true;
       p.dropped++;
       metrics.drops++;
       return false;
@@ -365,6 +367,7 @@ function enter(p, m, create) {
       return reject(p, "Room full");
   }
   p.binary = m.binary === 1;
+  p.arsenal = m.arsenal === 1;
   p.special = m.special === 1;
   p.classSupport = m.classes === 1;
   p.wire = m.wire === 3 ? 3 : 0;
@@ -442,12 +445,21 @@ function start(p, r) {
     r.abilities = drivers.every((v) => v.abilities) && !r.config.competitive;
     r.special =
       r.classes && r.abilities && drivers.every((v) => v.special) ? 1 : 0;
+    // Never switch a running match on reconnect. Older peers retain named pickups.
+    r.arsenal =
+      !r.config.competitive &&
+      r.config.weaponRules !== "basic" &&
+      [...r.players.values()].every((v) => v.arsenal)
+        ? 1
+        : 0;
     r.sim = createSimulation(
       {
         ...r.config,
         classes: r.classes,
         special: r.special,
+        arsenal: r.arsenal,
         abilities: r.abilities,
+        lootRandom: () => randomInt(1000000) / 1000000,
       },
       members,
     );
@@ -473,6 +485,7 @@ function start(p, r) {
         ...r.config,
         classes: r.classes,
         special: r.special,
+        arsenal: r.arsenal,
         abilities: r.abilities,
         slot: v.spectator ? 0 : v.slot,
         spectator: v.spectator,
@@ -746,9 +759,11 @@ wss.on("connection", (ws) => {
           ...room.config,
           classes: room.classes,
           special: room.special,
+          arsenal: room.arsenal,
           abilities: !!room.abilities,
         },
       });
+      if (room.sim && room.arsenal) room.sim.supplyDirty = true;
       roster(room);
       // The next scheduled snapshot carries the current ACK. A reconnect
       // must not force a room-wide broadcast or advance the snapshot clock.

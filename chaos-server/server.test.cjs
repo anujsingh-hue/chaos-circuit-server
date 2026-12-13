@@ -208,6 +208,7 @@ test(
       ]);
       assert.notEqual(sa.slot, sb.slot);
       assert.equal(sa.special, 0);
+      assert.equal(sa.arsenal, 0);
       assert.equal(sa.classes, 0);
       assert.equal(sb.classes, 0);
       a.send({ type: "input", seq: 1, t: 1, s: 0, f: true });
@@ -258,6 +259,7 @@ test(
       x.send({
         type: "create",
         name: "Reconnect owner",
+        arsenal: 1,
         special: 1,
         binary: 1,
         resume: 1,
@@ -272,6 +274,7 @@ test(
         type: "join",
         room: wx.room,
         name: "Reconnect guest",
+        arsenal: 1,
         special: 1,
         resume: 1,
         wire: 3,
@@ -294,6 +297,21 @@ test(
       assert.equal(sx.special, 1);
       const sim = rooms.get(wx.room).sim,
         car = sim.cars[sx.slot];
+      assert.equal(sx.arsenal, 1);
+      sim.lootRandom = () => 0;
+      const supply = sim.crates[0];
+      Object.assign(supply, { x: car.x, z: car.z, y: car.y });
+      const loot = await x.wait(
+        (m) => m.type === "state" && m.prediction?.loot === 16,
+      );
+      const observer = await y.wait(
+        (m) => m.type === "state" && m.stateSeq === loot.stateSeq,
+      );
+      assert.equal(loot.crates[0], 0);
+      assert.deepEqual(observer.crates, loot.crates);
+      assert.deepEqual(observer.orbit, loot.orbit);
+      assert.ok(loot.orbit.includes(sx.slot));
+      assert.notEqual(observer.prediction.loot, 16);
       car.energy = 100;
       x.send({
         type: "ability",
@@ -345,7 +363,13 @@ test(
       assert.equal(rz.config.abilities, true);
       assert.equal(rz.config.classes, 1);
       assert.equal(rz.config.special, 1);
+      assert.equal(rz.config.arsenal, 1);
       assert.equal(rz.phase, "playing");
+      const layout = await z.wait(
+        (m) => m.type === "state" && m.crates.length > 0,
+      );
+      assert.equal(layout.crates.length, sim.crates.length);
+      assert.ok(layout.orbit.includes(sx.slot));
       z.send({ type: "input", seq: 2, t: 1, s: -0.3 });
       const pz = await z.wait(
         (m) => m.type === "state" && m.prediction.ack === 2,
@@ -377,6 +401,25 @@ test(
         followup.specialState[sx.slot][0] < special.specialState[sx.slot][0],
       );
       assert.equal(followup.abilityState[sx.slot][2], 0);
+      z.send({
+        type: "input",
+        seq: 3,
+        t: 0,
+        s: 0,
+        f: true,
+        damage: 999,
+        duration: 999,
+      });
+      const orbit = await z.wait(
+        (m) =>
+          m.type === "state" &&
+          m.orbit?.some((x) => (x & 15) === sx.slot && x > 15),
+      );
+      const peerOrbit = await y.wait(
+        (m) => m.type === "state" && m.stateSeq === orbit.stateSeq,
+      );
+      assert.deepEqual(peerOrbit.orbit, orbit.orbit);
+      assert.ok(car.orbit > 0 && car.orbit <= 6);
       z.send({ type: "leave" });
       y.send({ type: "leave" });
       z.ws.close();

@@ -65,6 +65,7 @@ function canUse(t, c) {
   return (
     supported(t) &&
     !!profiles[c.style] &&
+    !(c.style === 2 && c.orbit > 0) &&
     !(
       c.dead > 0 ||
       c.emp > 0 ||
