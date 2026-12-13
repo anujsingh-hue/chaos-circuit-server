@@ -1,98 +1,561 @@
 "use strict";
-const {test}=require("node:test");
-const assert=require("node:assert/strict");
-const {once}=require("node:events");
-const {WebSocket}=require("ws");
-const {createSimulation,K}=require("./engine.cjs");
-test("existing arena, match-mode and objective combinations produce finite authoritative snapshots",()=>{
- let checked=0;
- for(const map of ["neon","desert","ice","factory"])for(const mode of Object.keys(K))for(const objective of mode==="ffa"?["dm"]:["dm","ctf","dom"]){
- const snapshots=[];const sim=createSimulation({map,mode,objective,duration:180,maxHealth:100,weaponRules:"all",difficulty:"normal",competitive:false,abilities:true},[{id:"driver",slot:0,name:"Driver",style:2,conn:{send:x=>snapshots.push(x)}}]);
- const c=sim.cars[0],x=c.x,z=c.z;
- for(let i=1;i<=120;i++){sim.remoteInputs.set(0,{t:1,s:.1,b:i>60,f:true,d:false,trap:i===1,at:performance.now(),seq:i});sim.update(1/60);sim.broadcastState(1/60)}
- assert.ok(sim.cars.every(v=>Number.isFinite(v.x)&&Number.isFinite(v.y)&&Number.isFinite(v.z)),map+" "+mode+" "+objective);
- assert.ok(snapshots.some(v=>v.type==="state"&&v.prediction.ack>0&&v.abilityState.length===sim.cars.length));assert.ok(Math.hypot(c.x-x,c.z-z)>.1);checked++;
- }assert.equal(checked,52);
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const { WebSocket } = require("ws");
+const { createSimulation, K } = require("./engine.cjs");
+test("existing arena, match-mode and objective combinations produce finite authoritative snapshots", () => {
+  let checked = 0;
+  for (const map of ["neon", "desert", "ice", "factory"])
+    for (const mode of Object.keys(K))
+      for (const objective of mode === "ffa" ? ["dm"] : ["dm", "ctf", "dom"]) {
+        const snapshots = [];
+        const sim = createSimulation(
+          {
+            map,
+            mode,
+            objective,
+            duration: 180,
+            maxHealth: 100,
+            weaponRules: "all",
+            difficulty: "normal",
+            competitive: false,
+            abilities: true,
+          },
+          [
+            {
+              id: "driver",
+              slot: 0,
+              name: "Driver",
+              style: 2,
+              conn: { send: (x) => snapshots.push(x) },
+            },
+          ],
+        );
+        const c = sim.cars[0],
+          x = c.x,
+          z = c.z;
+        for (let i = 1; i <= 120; i++) {
+          sim.remoteInputs.set(0, {
+            t: 1,
+            s: 0.1,
+            b: i > 60,
+            f: true,
+            d: false,
+            trap: i === 1,
+            at: performance.now(),
+            seq: i,
+          });
+          sim.update(1 / 60);
+          sim.broadcastState(1 / 60);
+        }
+        assert.ok(
+          sim.cars.every(
+            (v) =>
+              Number.isFinite(v.x) &&
+              Number.isFinite(v.y) &&
+              Number.isFinite(v.z),
+          ),
+          map + " " + mode + " " + objective,
+        );
+        assert.ok(
+          snapshots.some(
+            (v) =>
+              v.type === "state" &&
+              v.prediction.ack > 0 &&
+              v.abilityState.length === sim.cars.length,
+          ),
+        );
+        assert.ok(Math.hypot(c.x - x, c.z - z) > 0.1);
+        checked++;
+      }
+  assert.equal(checked, 52);
 });
-test("ability charge, duration, per-driver isolation and rejection across four maps",()=>{
- for(const map of ["neon","desert","ice","factory"]){
- const sim=createSimulation({map,mode:"duel",objective:"dm",duration:180,maxHealth:100,weaponRules:"all",difficulty:"normal",competitive:false,abilities:true},[0,1].map(slot=>({id:String(slot),slot,name:"Driver"+slot,style:0,conn:{send(){}}})));
- const [a,b]=sim.cars;a.shield=b.shield=0;
- a.pendingAbility="dash";sim.update(1/60);assert.equal(a.dash,0);assert.equal(a.energy,0);
- sim.damage(b,50,a);assert.ok(Math.abs(a.energy-19)<.001);assert.equal(b.energy,0);
- a.energy=100;a.pendingAbility="dash";sim.update(1/60);assert.equal(a.energy,70);assert.ok(a.dash>0);assert.equal(b.dash,0);
- a.pendingAbility="dash";sim.update(1/60);assert.equal(a.energy,70);
- a.pendingAbility="pulse";sim.update(1/60);assert.equal(a.energy,25);assert.ok(a.pulse>0);
- b.energy=100;b.emp=1;b.pendingAbility="clock";sim.update(1/60);assert.equal(b.clock,0);assert.equal(b.energy,100);
- b.emp=0;b.pendingAbility="clock";sim.update(1/60);assert.equal(b.energy,0);assert.equal(b.clock,5);
- b.dead=2;b.pendingAbility="dash";sim.update(1/60);assert.equal(b.clock,0);assert.equal(b.dash,0);
- }
+test("ability charge, duration, per-driver isolation and rejection across four maps", () => {
+  for (const map of ["neon", "desert", "ice", "factory"]) {
+    const sim = createSimulation(
+      {
+        map,
+        mode: "duel",
+        objective: "dm",
+        duration: 180,
+        maxHealth: 100,
+        weaponRules: "all",
+        difficulty: "normal",
+        competitive: false,
+        abilities: true,
+      },
+      [0, 1].map((slot) => ({
+        id: String(slot),
+        slot,
+        name: "Driver" + slot,
+        style: 0,
+        conn: { send() {} },
+      })),
+    );
+    const [a, b] = sim.cars;
+    a.shield = b.shield = 0;
+    a.pendingAbility = "dash";
+    sim.update(1 / 60);
+    assert.equal(a.dash, 0);
+    assert.equal(a.energy, 0);
+    sim.damage(b, 50, a);
+    assert.ok(Math.abs(a.energy - 19) < 0.001);
+    assert.equal(b.energy, 0);
+    a.energy = 100;
+    a.pendingAbility = "dash";
+    sim.update(1 / 60);
+    assert.equal(a.energy, 70);
+    assert.ok(a.dash > 0);
+    assert.equal(b.dash, 0);
+    a.pendingAbility = "dash";
+    sim.update(1 / 60);
+    assert.equal(a.energy, 70);
+    a.pendingAbility = "pulse";
+    sim.update(1 / 60);
+    assert.equal(a.energy, 25);
+    assert.ok(a.pulse > 0);
+    b.energy = 100;
+    b.emp = 1;
+    b.pendingAbility = "clock";
+    sim.update(1 / 60);
+    assert.equal(b.clock, 0);
+    assert.equal(b.energy, 100);
+    b.emp = 0;
+    b.pendingAbility = "clock";
+    sim.update(1 / 60);
+    assert.equal(b.energy, 0);
+    assert.equal(b.clock, 5);
+    b.dead = 2;
+    b.pendingAbility = "dash";
+    sim.update(1 / 60);
+    assert.equal(b.clock, 0);
+    assert.equal(b.dash, 0);
+  }
 });
-test("two real WebSocket clients play on the server; owner departure and authenticated reconnection preserve matches",{timeout:30000},async()=>{
- process.env.PORT="0";const {server,shutdown,rooms}=require("./server.cjs");
- if(!server.listening)await once(server,"listening");
- const url="ws://127.0.0.1:"+server.address().port+"/ws";
- function connect(){const ws=new WebSocket(url);const pending=[];let wake;
- ws.on("message",d=>{pending.push(JSON.parse(d.toString()));wake?.()});
- const wait=async predicate=>{const end=Date.now()+5000;while(Date.now()<end){
- const i=pending.findIndex(predicate);if(i>=0)return pending.splice(i,1)[0];
- await new Promise(resolve=>{const t=setTimeout(resolve,50);wake=()=>{clearTimeout(t);resolve()}});wake=null;
- }throw Error("Expected message missing: "+pending.map(m=>m.type).join(","))};
- return {ws,wait,send:m=>ws.send(JSON.stringify(m))};
- }
- let a,b;
- try{
- a=connect();b=connect();await Promise.all([a.wait(m=>m.type==="connected"),b.wait(m=>m.type==="connected")]);
- a.send({type:"create",name:"Owner",classes:1,config:{mode:"duel",map:"factory",objective:"dm"}});
- const welcome=await a.wait(m=>m.type==="welcome");assert.equal(welcome.admin,true);
- b.send({type:"join",room:welcome.room,name:"Guest"});await b.wait(m=>m.type==="welcome");
- b.send({type:"ready",ready:true});await a.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
- a.send({type:"start"});const [sa,sb]=await Promise.all([a.wait(m=>m.type==="start"),b.wait(m=>m.type==="start")]);assert.notEqual(sa.slot,sb.slot);assert.equal(sa.classes,0);assert.equal(sb.classes,0);
- a.send({type:"input",seq:1,t:1,s:0,f:true});b.send({type:"input",seq:1,t:1,s:0});
- const [pa,pb]=await Promise.all([a.wait(m=>m.type==="state"&&m.prediction.ack===1),b.wait(m=>m.type==="state"&&m.prediction.ack===1)]);
- assert.equal(pa.cars.length,2);assert.equal(pb.cars.length,2);
- a.ws.close();await once(a.ws,"close");await b.wait(m=>m.type==="roster"&&m.admin===true);
- b.send({type:"input",seq:2,t:1,s:.5});const after=await b.wait(m=>m.type==="state"&&m.prediction.ack===2);
- assert.ok(after.stateSeq>pb.stateSeq);assert.equal(rooms.get(welcome.room).phase,"playing");
- b.send({type:"input",seq:1,t:-1,s:0});const later=await b.wait(m=>m.type==="state"&&m.stateSeq>after.stateSeq);assert.equal(later.prediction.ack,2);
+test(
+  "two real WebSocket clients play on the server; owner departure and authenticated reconnection preserve matches",
+  { timeout: 30000 },
+  async () => {
+    process.env.PORT = "0";
+    const { server, shutdown, rooms } = require("./server.cjs");
+    if (!server.listening) await once(server, "listening");
+    const url = "ws://127.0.0.1:" + server.address().port + "/ws";
+    function connect() {
+      const ws = new WebSocket(url);
+      const pending = [];
+      let wake;
+      ws.on("message", (d, binary) => {
+        if (binary) {
+          const end = 4 + d.readUInt32LE(0);
+          pending.push({
+            ...JSON.parse(require("node:zlib").inflateSync(d.subarray(4, end))),
+            ...JSON.parse(d.subarray(end)),
+            binary,
+          });
+        } else pending.push(JSON.parse(d.toString()));
+        wake?.();
+      });
+      const wait = async (predicate) => {
+        const end = Date.now() + 5000;
+        while (Date.now() < end) {
+          const i = pending.findIndex(predicate);
+          if (i >= 0) return pending.splice(i, 1)[0];
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 50);
+            wake = () => {
+              clearTimeout(t);
+              resolve();
+            };
+          });
+          wake = null;
+        }
+        throw Error(
+          "Expected message missing: " + pending.map((m) => m.type).join(","),
+        );
+      };
+      return { ws, wait, send: (m) => ws.send(JSON.stringify(m)) };
+    }
+    let a, b;
+    try {
+      a = connect();
+      b = connect();
+      await Promise.all([
+        a.wait((m) => m.type === "connected"),
+        b.wait((m) => m.type === "connected"),
+      ]);
+      a.send({
+        type: "create",
+        name: "Owner",
+        classes: 1,
+        config: { mode: "duel", map: "factory", objective: "dm" },
+      });
+      const welcome = await a.wait((m) => m.type === "welcome");
+      assert.equal(welcome.admin, true);
+      b.send({ type: "join", room: welcome.room, name: "Guest" });
+      await b.wait((m) => m.type === "welcome");
+      b.send({ type: "ready", ready: true });
+      await a.wait(
+        (m) =>
+          m.type === "roster" &&
+          m.list.length === 2 &&
+          m.list.every((p) => p.ready),
+      );
+      a.send({ type: "start" });
+      const [sa, sb] = await Promise.all([
+        a.wait((m) => m.type === "start"),
+        b.wait((m) => m.type === "start"),
+      ]);
+      assert.notEqual(sa.slot, sb.slot);
+      assert.equal(sa.special, 0);
+      assert.equal(sa.classes, 0);
+      assert.equal(sb.classes, 0);
+      a.send({ type: "input", seq: 1, t: 1, s: 0, f: true });
+      b.send({ type: "input", seq: 1, t: 1, s: 0 });
+      const [pa, pb] = await Promise.all([
+        a.wait((m) => m.type === "state" && m.prediction.ack === 1),
+        b.wait((m) => m.type === "state" && m.prediction.ack === 1),
+      ]);
+      assert.equal(pa.cars.length, 2);
+      assert.equal(pb.cars.length, 2);
+      a.ws.close();
+      await once(a.ws, "close");
+      await b.wait((m) => m.type === "roster" && m.admin === true);
+      b.send({ type: "input", seq: 2, t: 1, s: 0.5 });
+      const after = await b.wait(
+        (m) => m.type === "state" && m.prediction.ack === 2,
+      );
+      assert.ok(after.stateSeq > pb.stateSeq);
+      assert.equal(rooms.get(welcome.room).phase, "playing");
+      b.send({ type: "input", seq: 1, t: -1, s: 0 });
+      const later = await b.wait(
+        (m) => m.type === "state" && m.stateSeq > after.stateSeq,
+      );
+      assert.equal(later.prediction.ack, 2);
 
- // A new opted-in client resumes within grace, without restarting the game.
- const x=connect(),y=connect();await Promise.all([x.wait(m=>m.type==="connected"),y.wait(m=>m.type==="connected")]);
- x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,classes:1,abilities:1,config:{mode:"duel",map:"neon"}});
- const wx=await x.wait(m=>m.type==="welcome");assert.equal(typeof wx.resumeToken,"string");
- y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3,classes:1,abilities:1});await y.wait(m=>m.type==="welcome");
- y.send({type:"ready",ready:true});await x.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
- x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");assert.equal(sx.abilities,true);assert.equal(sx.classes,1);
- const sim=rooms.get(wx.room).sim,car=sim.cars[sx.slot];car.energy=100;
- x.send({type:"ability",seq:1,action:"dash",energy:9999,slot:1-sx.slot});const ability=await y.wait(m=>m.type==="state"&&m.abilityState?.[sx.slot]?.[4]===1);assert.equal(ability.abilityState[sx.slot][0],70);assert.equal(ability.abilityState[1-sx.slot][4],0);
- x.send({type:"ability",seq:1,action:"pulse"});
- x.send({type:"input",seq:1,t:1,s:.2});const px=await x.wait(m=>m.type==="state"&&m.prediction.ack===1);
- const py=await y.wait(m=>m.type==="state"&&m.stateSeq===px.stateSeq);assert.equal(py.prediction.ack,0);assert.deepEqual(py.cars,px.cars);
- x.ws.close();await once(x.ws,"close");await y.wait(m=>m.type==="roster"&&m.list.some(p=>p.id===wx.id&&p.connected===false));
- assert.equal(rooms.get(wx.room).owner,wx.id);
- const z=connect();await z.wait(m=>m.type==="connected");
- z.send({type:"resume",room:wx.room,id:wx.id,token:"wrong"});
- await z.wait(m=>m.type==="reject");
- z.send({type:"resume",room:wx.room,id:wx.id,token:wx.resumeToken});
- const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.lastAbilitySeq,1);assert.equal(rz.config.abilities,true);assert.equal(rz.config.classes,1);assert.equal(rz.phase,"playing");
- z.send({type:"input",seq:2,t:1,s:-.3});const pz=await z.wait(m=>m.type==="state"&&m.prediction.ack===2);assert.ok(pz.stateSeq>px.stateSeq);assert.equal(pz.compact,3);assert.equal(typeof pz.streak,"number");
- z.send({type:"leave"});y.send({type:"leave"});z.ws.close();y.ws.close();
+      // A new opted-in client resumes within grace, without restarting the game.
+      const x = connect(),
+        y = connect();
+      await Promise.all([
+        x.wait((m) => m.type === "connected"),
+        y.wait((m) => m.type === "connected"),
+      ]);
+      x.send({
+        type: "create",
+        name: "Reconnect owner",
+        special: 1,
+        binary: 1,
+        resume: 1,
+        wire: 3,
+        classes: 1,
+        abilities: 1,
+        config: { mode: "squad", map: "neon" },
+      });
+      const wx = await x.wait((m) => m.type === "welcome");
+      assert.equal(typeof wx.resumeToken, "string");
+      y.send({
+        type: "join",
+        room: wx.room,
+        name: "Reconnect guest",
+        special: 1,
+        resume: 1,
+        wire: 3,
+        classes: 1,
+        abilities: 1,
+      });
+      await y.wait((m) => m.type === "welcome");
+      y.send({ type: "ready", ready: true });
+      await x.wait(
+        (m) =>
+          m.type === "roster" &&
+          m.list.length === 2 &&
+          m.list.every((p) => p.ready),
+      );
+      x.send({ type: "start" });
+      const sx = await x.wait((m) => m.type === "start");
+      await y.wait((m) => m.type === "start");
+      assert.equal(sx.abilities, true);
+      assert.equal(sx.classes, 1);
+      assert.equal(sx.special, 1);
+      const sim = rooms.get(wx.room).sim,
+        car = sim.cars[sx.slot];
+      car.energy = 100;
+      x.send({
+        type: "ability",
+        seq: 1,
+        action: "dash",
+        energy: 9999,
+        slot: 1 - sx.slot,
+      });
+      const ability = await y.wait(
+        (m) => m.type === "state" && m.abilityState?.[sx.slot]?.[4] === 1,
+      );
+      assert.equal(ability.abilityState[sx.slot][0], 70);
+      assert.equal(ability.abilityState[1 - sx.slot][4], 0);
+      x.send({ type: "ability", seq: 1, action: "pulse" });
+      x.send({ type: "input", seq: 1, t: 1, s: 0.2 });
+      const px = await x.wait(
+        (m) => m.type === "state" && m.prediction.ack === 1,
+      );
+      const py = await y.wait(
+        (m) => m.type === "state" && m.stateSeq === px.stateSeq,
+      );
+      assert.equal(px.binary, true);
+      assert.equal(py.binary, undefined);
+      assert.equal(py.prediction.ack, 0);
+      assert.deepEqual(py.cars, px.cars);
+      x.ws.close();
+      await once(x.ws, "close");
+      await y.wait(
+        (m) =>
+          m.type === "roster" &&
+          m.list.some((p) => p.id === wx.id && p.connected === false),
+      );
+      assert.equal(rooms.get(wx.room).owner, wx.id);
+      const z = connect();
+      await z.wait((m) => m.type === "connected");
+      z.send({ type: "resume", room: wx.room, id: wx.id, token: "wrong" });
+      await z.wait((m) => m.type === "reject");
+      z.send({
+        type: "resume",
+        room: wx.room,
+        id: wx.id,
+        token: wx.resumeToken,
+      });
+      const rz = await z.wait((m) => m.type === "resumed");
+      assert.equal(rz.id, wx.id);
+      assert.equal(rz.slot, sx.slot);
+      assert.equal(rz.lastInput, 1);
+      assert.equal(rz.lastAbilitySeq, 1);
+      assert.equal(rz.config.abilities, true);
+      assert.equal(rz.config.classes, 1);
+      assert.equal(rz.config.special, 1);
+      assert.equal(rz.phase, "playing");
+      z.send({ type: "input", seq: 2, t: 1, s: -0.3 });
+      const pz = await z.wait(
+        (m) => m.type === "state" && m.prediction.ack === 2,
+      );
+      assert.ok(pz.stateSeq > px.stateSeq);
+      assert.equal(pz.compact, 3);
+      assert.equal(typeof pz.streak, "number");
+      car.dash = 0;
+      car.emp = 0;
+      z.send({
+        type: "ability",
+        seq: 2,
+        action: "special",
+        slot: 1 - sx.slot,
+        style: 3,
+        cooldown: 0,
+      });
+      const special = await z.wait(
+        (m) => m.type === "state" && m.specialState?.[sx.slot]?.[0] > 0,
+      );
+      assert.ok(special.specialState[sx.slot][0] <= 3000);
+      assert.equal(special.specialState[1 - sx.slot], null);
+      z.send({ type: "ability", seq: 3, action: "special", duration: 99999 });
+      z.send({ type: "ability", seq: 4, action: "pulse", energy: 100 });
+      const followup = await z.wait(
+        (m) => m.type === "state" && m.stateSeq > special.stateSeq + 1,
+      );
+      assert.ok(
+        followup.specialState[sx.slot][0] < special.specialState[sx.slot][0],
+      );
+      assert.equal(followup.abilityState[sx.slot][2], 0);
+      z.send({ type: "leave" });
+      y.send({ type: "leave" });
+      z.ws.close();
+      y.ws.close();
+    } finally {
+      a?.ws.terminate();
+      b?.ws.terminate();
+      shutdown();
+    }
+  },
+);
 
- }finally{a?.ws.terminate();b?.ws.terminate();shutdown()}
+test("negotiated classes affect drivers and bots equally, with neutral legacy and competitive fallback", () => {
+  const h = require("./handling.cjs");
+  function race(style, classes, competitive = false) {
+    const sim = createSimulation(
+      {
+        mode: "duo",
+        map: "neon",
+        objective: "dm",
+        duration: 180,
+        competitive,
+        classes,
+        maxHealth: 100,
+        difficulty: "normal",
+        weaponRules: "all",
+      },
+      [{ id: "p", name: "p", slot: 0, style, conn: { send() {} } }],
+    );
+    const car = sim.cars[0];
+    car.a = 0;
+    car.vx = car.vz = 0;
+    sim.drive(car, 1, 0, false, 1 / 60, false);
+    assert.equal(
+      h.profile(sim, sim.cars[1]).speed,
+      classes && !competitive ? 0.88 : 1,
+    );
+    return car.vz;
+  }
+  assert.ok(race(0, 1) > race(1, 1));
+  assert.equal(race(0, 0), race(1, 0));
+  assert.equal(race(0, 1, true), race(1, 1, true));
+  const t = { classVersion: 1, authoritative: true },
+    a = { style: 0 },
+    b = { style: 1 };
+  assert.ok(h.damage(t, a, b, 20, true) > h.damage(t, b, a, 20, true));
+  assert.equal(h.impact(t, a, b) + h.impact(t, b, a), 2);
 });
 
-test("negotiated classes affect drivers and bots equally, with neutral legacy and competitive fallback",()=>{
- const h=require('./handling.cjs');
- function race(style,classes,competitive=false){
-  const sim=createSimulation({mode:'duo',map:'neon',objective:'dm',duration:180,competitive,classes,maxHealth:100,difficulty:'normal',weaponRules:'all'},[{id:'p',name:'p',slot:0,style,conn:{send(){}}}])
-  const car=sim.cars[0];car.a=0;car.vx=car.vz=0;sim.drive(car,1,0,false,1/60,false)
-  assert.equal(h.profile(sim,sim.cars[1]).speed,classes&&!competitive?.88:1)
-  return car.vz
- }
- assert.ok(race(0,1)>race(1,1))
- assert.equal(race(0,0),race(1,0))
- assert.equal(race(0,1,true),race(1,1,true))
- const t={classVersion:1,authoritative:true},a={style:0},b={style:1}
- assert.ok(h.damage(t,a,b,20,true)>h.damage(t,b,a,20,true))
- assert.equal(h.impact(t,a,b)+h.impact(t,b,a),2)
-})
+const rules = require("./handling.cjs");
+function trial(style, competitive = false) {
+  const sim = createSimulation(
+    {
+      map: "factory",
+      mode: "duel",
+      duration: 180,
+      maxHealth: 100,
+      objective: "dm",
+      competitive,
+      abilities: true,
+      classes: 1,
+      special: 1,
+      difficulty: "normal",
+      weaponRules: "all",
+    },
+    [style, 0].map((style, slot) => ({
+      style,
+      slot,
+      name: "D" + slot,
+      id: "" + slot,
+      conn: { send() {} },
+    })),
+  );
+  const [a, b] = sim.cars;
+  a.shield = b.shield = 0;
+  return { sim, a, b };
+}
+for (const [style, duration, cooldown] of [
+  [0, 3, 15],
+  [1, 4, 22],
+  [2, 4, 20],
+  [3, 4, 18],
+]) {
+  test(
+    rules.profiles[style].name +
+      " server timing, shared prediction, rejection and reset",
+    () => {
+      const { sim, a, b } = trial(style);
+      a.energy = 100;
+      a.pendingAbility = "special";
+      sim.update(1 / 60);
+      assert.equal(a.specialTime, duration);
+      assert.equal(a.specialCD, cooldown);
+      assert.equal(a.abilitySerial, 1);
+      assert.equal(
+        rules.profile(sim, a),
+        rules.profile(
+          { cloud: true, classVersion: 1, specialVersion: 1, overdrive: true },
+          a,
+        ),
+      );
+      if (style === 0) {
+        assert.equal(rules.profile(sim, a).speed, 1.12 * 1.25);
+        assert.equal(rules.profile(sim, a).accel, 1.15 * 1.35);
+      }
+      if (style === 1) assert.equal(rules.damage(sim, a, b, 112, false), 50);
+      if (style === 2) {
+        assert.ok(rules.hidden(sim, b, a));
+        sim.damage(a, 4, b);
+        assert.ok(!rules.hidden(sim, b, a));
+        for (let i = 0; i < 40; i++) sim.update(1 / 60);
+        assert.ok(rules.hidden(sim, b, a));
+        a.cd = 0;
+        sim.fire(a);
+        assert.equal(a.specialTime, 0);
+        a.specialTime = duration;
+      }
+      if (style === 3) {
+        assert.equal(rules.damage(sim, b, a, 9.2, false, true), 15);
+        assert.equal(rules.damage(sim, a, b, 20.8, false, true), 13);
+      }
+      for (const action of ["special", "pulse", "clock", "dash"]) {
+        a.pendingAbility = action;
+        sim.update(1 / 60);
+        assert.equal(a.abilitySerial, 1);
+      }
+      a.emp = 1;
+      sim.update(1 / 60);
+      assert.equal(a.specialTime, 0);
+      assert.ok(a.specialCD > 0);
+      a.emp = 0;
+      sim.damage(a, 900, b);
+      assert.ok(a.dead > 0);
+      a.pendingAbility = "special";
+      for (let i = 0; i < 136; i++) sim.update(1 / 60);
+      assert.ok(a.dead <= 0);
+      assert.ok(a.specialCD > 0);
+      assert.equal(a.specialTime, 0);
+      const fresh = trial(style);
+      assert.ok(rules.canUse(fresh.sim, fresh.a));
+      const comp = trial(style, true);
+      assert.equal(rules.canUse(comp.sim, comp.a), false);
+      const offline = { role: "offline", overdrive: true };
+      const car = { style };
+      rules.step(offline, car, 1 / 60, "special");
+      for (let i = 0; i < duration * 60; i++)
+        rules.step(offline, car, 1 / 60, "");
+      assert.equal(car.specialTime, 0);
+      for (let i = duration * 60; i < cooldown * 60; i++)
+        rules.step(offline, car, 1 / 60, "");
+      assert.equal(car.specialCD, 0);
+      assert.ok(rules.canUse(offline, car));
+      for (const k of ["dash", "pulse", "clock", "emp", "dead"])
+        assert.equal(rules.canUse(offline, { style, [k]: 1 }), false);
+    },
+  );
+}
+test("ram requires closing velocity, one strike per contact window, no team damage", () => {
+  const { a, b, sim } = trial(3);
+  a.vx = 0;
+  a.vz = 14;
+  b.vx = b.vz = 0;
+  rules.collide(sim, a, b, 1, 0);
+  assert.equal(b.hp, 100);
+  rules.collide(sim, a, b, 0, -1);
+  assert.ok(b.hp < 100);
+  const first = b.hp;
+  rules.collide(sim, a, b, 0, -1);
+  assert.equal(b.hp, first);
+  sim.elapsed += 1;
+  b.team = a.team;
+  rules.collide(sim, a, b, 0, -1);
+  assert.equal(b.hp, first);
+});
+test("bots have the same readiness constraints as humans", () => {
+  const { sim, a } = trial(1);
+  sim.bot(a, 1 / 60);
+  rules.bot(sim, a, 100);
+  assert.ok(a.specialTime > 0);
+  rules.interrupt(a);
+  rules.bot(sim, a, 100);
+  assert.equal(a.specialTime, 0);
+});
+test("snapshot reports the actual age of the last applied input", () => {
+  const { sim } = trial(0),
+    v = [];
+  sim.peers.get("0").conn.send = (m) => v.push(m);
+  const input = { seq: 1, t: 1, s: 0, at: performance.now() };
+  sim.remoteInputs.set(0, input);
+  for (let i = 0; i < 3; i++) sim.update(1 / 60);
+  sim.broadcastState(0.05);
+  assert.equal(v.at(-1).prediction.held, 2);
+  input.seq = 4;
+  sim.update(1 / 60);
+  sim.broadcastState(0.05);
+  assert.equal(v.at(-1).prediction.held, 0);
+});
