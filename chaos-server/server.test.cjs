@@ -7,12 +7,26 @@ const {createSimulation,K}=require("./engine.cjs");
 test("existing arena, match-mode and objective combinations produce finite authoritative snapshots",()=>{
  let checked=0;
  for(const map of ["neon","desert","ice","factory"])for(const mode of Object.keys(K))for(const objective of mode==="ffa"?["dm"]:["dm","ctf","dom"]){
- const snapshots=[];const sim=createSimulation({map,mode,objective,duration:180,maxHealth:100,weaponRules:"all",difficulty:"normal",competitive:false},[{id:"driver",slot:0,name:"Driver",style:2,conn:{send:x=>snapshots.push(x)}}]);
+ const snapshots=[];const sim=createSimulation({map,mode,objective,duration:180,maxHealth:100,weaponRules:"all",difficulty:"normal",competitive:false,abilities:true},[{id:"driver",slot:0,name:"Driver",style:2,conn:{send:x=>snapshots.push(x)}}]);
  const c=sim.cars[0],x=c.x,z=c.z;
  for(let i=1;i<=120;i++){sim.remoteInputs.set(0,{t:1,s:.1,b:i>60,f:true,d:false,trap:i===1,at:performance.now(),seq:i});sim.update(1/60);sim.broadcastState(1/60)}
  assert.ok(sim.cars.every(v=>Number.isFinite(v.x)&&Number.isFinite(v.y)&&Number.isFinite(v.z)),map+" "+mode+" "+objective);
- assert.ok(snapshots.some(v=>v.type==="state"&&v.prediction.ack>0));assert.ok(Math.hypot(c.x-x,c.z-z)>.1);checked++;
+ assert.ok(snapshots.some(v=>v.type==="state"&&v.prediction.ack>0&&v.abilityState.length===sim.cars.length));assert.ok(Math.hypot(c.x-x,c.z-z)>.1);checked++;
  }assert.equal(checked,52);
+});
+test("ability charge, duration, per-driver isolation and rejection across four maps",()=>{
+ for(const map of ["neon","desert","ice","factory"]){
+ const sim=createSimulation({map,mode:"duel",objective:"dm",duration:180,maxHealth:100,weaponRules:"all",difficulty:"normal",competitive:false,abilities:true},[0,1].map(slot=>({id:String(slot),slot,name:"Driver"+slot,style:0,conn:{send(){}}})));
+ const [a,b]=sim.cars;a.shield=b.shield=0;
+ a.pendingAbility="dash";sim.update(1/60);assert.equal(a.dash,0);assert.equal(a.energy,0);
+ sim.damage(b,50,a);assert.ok(Math.abs(a.energy-19)<.001);assert.equal(b.energy,0);
+ a.energy=100;a.pendingAbility="dash";sim.update(1/60);assert.equal(a.energy,70);assert.ok(a.dash>0);assert.equal(b.dash,0);
+ a.pendingAbility="dash";sim.update(1/60);assert.equal(a.energy,70);
+ a.pendingAbility="pulse";sim.update(1/60);assert.equal(a.energy,25);assert.ok(a.pulse>0);
+ b.energy=100;b.emp=1;b.pendingAbility="clock";sim.update(1/60);assert.equal(b.clock,0);assert.equal(b.energy,100);
+ b.emp=0;b.pendingAbility="clock";sim.update(1/60);assert.equal(b.energy,0);assert.equal(b.clock,5);
+ b.dead=2;b.pendingAbility="dash";sim.update(1/60);assert.equal(b.clock,0);assert.equal(b.dash,0);
+ }
 });
 test("two real WebSocket clients play on the server; owner departure and authenticated reconnection preserve matches",{timeout:30000},async()=>{
  process.env.PORT="0";const {server,shutdown,rooms}=require("./server.cjs");
@@ -44,11 +58,14 @@ test("two real WebSocket clients play on the server; owner departure and authent
 
  // A new opted-in client resumes within grace, without restarting the game.
  const x=connect(),y=connect();await Promise.all([x.wait(m=>m.type==="connected"),y.wait(m=>m.type==="connected")]);
- x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,config:{mode:"duel",map:"neon"}});
+ x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,abilities:1,config:{mode:"duel",map:"neon"}});
  const wx=await x.wait(m=>m.type==="welcome");assert.equal(typeof wx.resumeToken,"string");
- y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3});await y.wait(m=>m.type==="welcome");
+ y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3,abilities:1});await y.wait(m=>m.type==="welcome");
  y.send({type:"ready",ready:true});await x.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
- x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");
+ x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");assert.equal(sx.abilities,true);
+ const sim=rooms.get(wx.room).sim,car=sim.cars[sx.slot];car.energy=100;
+ x.send({type:"ability",seq:1,action:"dash",energy:9999,slot:1-sx.slot});const ability=await y.wait(m=>m.type==="state"&&m.abilityState?.[sx.slot]?.[4]===1);assert.equal(ability.abilityState[sx.slot][0],70);assert.equal(ability.abilityState[1-sx.slot][4],0);
+ x.send({type:"ability",seq:1,action:"pulse"});
  x.send({type:"input",seq:1,t:1,s:.2});const px=await x.wait(m=>m.type==="state"&&m.prediction.ack===1);
  x.ws.close();await once(x.ws,"close");await y.wait(m=>m.type==="roster"&&m.list.some(p=>p.id===wx.id&&p.connected===false));
  assert.equal(rooms.get(wx.room).owner,wx.id);
@@ -56,7 +73,7 @@ test("two real WebSocket clients play on the server; owner departure and authent
  z.send({type:"resume",room:wx.room,id:wx.id,token:"wrong"});
  await z.wait(m=>m.type==="reject");
  z.send({type:"resume",room:wx.room,id:wx.id,token:wx.resumeToken});
- const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.phase,"playing");
+ const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.lastAbilitySeq,1);assert.equal(rz.config.abilities,true);assert.equal(rz.phase,"playing");
  z.send({type:"input",seq:2,t:1,s:-.3});const pz=await z.wait(m=>m.type==="state"&&m.prediction.ack===2);assert.ok(pz.stateSeq>px.stateSeq);assert.equal(pz.compact,3);assert.equal(typeof pz.streak,"number");
  z.send({type:"leave"});y.send({type:"leave"});z.ws.close();y.ws.close();
 
