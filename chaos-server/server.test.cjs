@@ -43,11 +43,11 @@ test("two real WebSocket clients play on the server; owner departure and authent
  let a,b;
  try{
  a=connect();b=connect();await Promise.all([a.wait(m=>m.type==="connected"),b.wait(m=>m.type==="connected")]);
- a.send({type:"create",name:"Owner",config:{mode:"duel",map:"factory",objective:"dm"}});
+ a.send({type:"create",name:"Owner",classes:1,config:{mode:"duel",map:"factory",objective:"dm"}});
  const welcome=await a.wait(m=>m.type==="welcome");assert.equal(welcome.admin,true);
  b.send({type:"join",room:welcome.room,name:"Guest"});await b.wait(m=>m.type==="welcome");
  b.send({type:"ready",ready:true});await a.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
- a.send({type:"start"});const [sa,sb]=await Promise.all([a.wait(m=>m.type==="start"),b.wait(m=>m.type==="start")]);assert.notEqual(sa.slot,sb.slot);
+ a.send({type:"start"});const [sa,sb]=await Promise.all([a.wait(m=>m.type==="start"),b.wait(m=>m.type==="start")]);assert.notEqual(sa.slot,sb.slot);assert.equal(sa.classes,0);assert.equal(sb.classes,0);
  a.send({type:"input",seq:1,t:1,s:0,f:true});b.send({type:"input",seq:1,t:1,s:0});
  const [pa,pb]=await Promise.all([a.wait(m=>m.type==="state"&&m.prediction.ack===1),b.wait(m=>m.type==="state"&&m.prediction.ack===1)]);
  assert.equal(pa.cars.length,2);assert.equal(pb.cars.length,2);
@@ -58,24 +58,41 @@ test("two real WebSocket clients play on the server; owner departure and authent
 
  // A new opted-in client resumes within grace, without restarting the game.
  const x=connect(),y=connect();await Promise.all([x.wait(m=>m.type==="connected"),y.wait(m=>m.type==="connected")]);
- x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,abilities:1,config:{mode:"duel",map:"neon"}});
+ x.send({type:"create",name:"Reconnect owner",resume:1,wire:3,classes:1,abilities:1,config:{mode:"duel",map:"neon"}});
  const wx=await x.wait(m=>m.type==="welcome");assert.equal(typeof wx.resumeToken,"string");
- y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3,abilities:1});await y.wait(m=>m.type==="welcome");
+ y.send({type:"join",room:wx.room,name:"Reconnect guest",resume:1,wire:3,classes:1,abilities:1});await y.wait(m=>m.type==="welcome");
  y.send({type:"ready",ready:true});await x.wait(m=>m.type==="roster"&&m.list.length===2&&m.list.every(p=>p.ready));
- x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");assert.equal(sx.abilities,true);
+ x.send({type:"start"});const sx=await x.wait(m=>m.type==="start");await y.wait(m=>m.type==="start");assert.equal(sx.abilities,true);assert.equal(sx.classes,1);
  const sim=rooms.get(wx.room).sim,car=sim.cars[sx.slot];car.energy=100;
  x.send({type:"ability",seq:1,action:"dash",energy:9999,slot:1-sx.slot});const ability=await y.wait(m=>m.type==="state"&&m.abilityState?.[sx.slot]?.[4]===1);assert.equal(ability.abilityState[sx.slot][0],70);assert.equal(ability.abilityState[1-sx.slot][4],0);
  x.send({type:"ability",seq:1,action:"pulse"});
  x.send({type:"input",seq:1,t:1,s:.2});const px=await x.wait(m=>m.type==="state"&&m.prediction.ack===1);
+ const py=await y.wait(m=>m.type==="state"&&m.stateSeq===px.stateSeq);assert.equal(py.prediction.ack,0);assert.deepEqual(py.cars,px.cars);
  x.ws.close();await once(x.ws,"close");await y.wait(m=>m.type==="roster"&&m.list.some(p=>p.id===wx.id&&p.connected===false));
  assert.equal(rooms.get(wx.room).owner,wx.id);
  const z=connect();await z.wait(m=>m.type==="connected");
  z.send({type:"resume",room:wx.room,id:wx.id,token:"wrong"});
  await z.wait(m=>m.type==="reject");
  z.send({type:"resume",room:wx.room,id:wx.id,token:wx.resumeToken});
- const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.lastAbilitySeq,1);assert.equal(rz.config.abilities,true);assert.equal(rz.phase,"playing");
+ const rz=await z.wait(m=>m.type==="resumed");assert.equal(rz.id,wx.id);assert.equal(rz.slot,sx.slot);assert.equal(rz.lastInput,1);assert.equal(rz.lastAbilitySeq,1);assert.equal(rz.config.abilities,true);assert.equal(rz.config.classes,1);assert.equal(rz.phase,"playing");
  z.send({type:"input",seq:2,t:1,s:-.3});const pz=await z.wait(m=>m.type==="state"&&m.prediction.ack===2);assert.ok(pz.stateSeq>px.stateSeq);assert.equal(pz.compact,3);assert.equal(typeof pz.streak,"number");
  z.send({type:"leave"});y.send({type:"leave"});z.ws.close();y.ws.close();
 
  }finally{a?.ws.terminate();b?.ws.terminate();shutdown()}
 });
+
+test("negotiated classes affect drivers and bots equally, with neutral legacy and competitive fallback",()=>{
+ const h=require('./handling.cjs');
+ function race(style,classes,competitive=false){
+  const sim=createSimulation({mode:'duo',map:'neon',objective:'dm',duration:180,competitive,classes,maxHealth:100,difficulty:'normal',weaponRules:'all'},[{id:'p',name:'p',slot:0,style,conn:{send(){}}}])
+  const car=sim.cars[0];car.a=0;car.vx=car.vz=0;sim.drive(car,1,0,false,1/60,false)
+  assert.equal(h.profile(sim,sim.cars[1]).speed,classes&&!competitive?.88:1)
+  return car.vz
+ }
+ assert.ok(race(0,1)>race(1,1))
+ assert.equal(race(0,0),race(1,0))
+ assert.equal(race(0,1,true),race(1,1,true))
+ const t={classVersion:1,authoritative:true},a={style:0},b={style:1}
+ assert.ok(h.damage(t,a,b,20,true)>h.damage(t,b,a,20,true))
+ assert.equal(h.impact(t,a,b)+h.impact(t,b,a),2)
+})

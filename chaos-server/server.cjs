@@ -26,12 +26,25 @@ const fields={
 };
 for(const k in fields)fields[k]=fields[k].split(" ");
 function pack(m){const out={...m,compact:3};for(const [key,keys] of Object.entries(fields)){if(!Array.isArray(m[key]))continue;out[key]=m[key].map(o=>keys.map(k=>{const v=o[k];return typeof v==="number"?Math.round(v*1000)/1000:v??null}))}return out}
-const metrics={steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:performance.now(),hz:60};
-function report(){const now=performance.now(),secs=(now-metrics.stamp)/1000,active=[...rooms.values()].filter(r=>r.phase==="playing");if(metrics.frames||active.length)console.log("NET5 "+JSON.stringify({activeRooms:active.length,physicsSteps:metrics.steps,averageRoomTickHz:Math.round(metrics.steps/Math.max(1,metrics.frames)*60),schedulerMaxGapMs:Math.round(metrics.maxDelay),snapshots:metrics.snapshots,outKiB:Math.round(metrics.bytes/1024),bufferDrops:metrics.drops,periodSec:Math.round(secs)}));Object.assign(metrics,{steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,stamp:now})}
+// Engine creates one fresh cars array for each broadcast, shared across recipients.
+// Cache only common fields. Never share acknowledgements, streaks or medal data.
+const packedFrames=new WeakMap();
+function compactState(payload){
+ const {prediction,medals,streak,human,...common}=payload;
+ let prefix=packedFrames.get(payload.cars);
+ if(!prefix){
+  prefix=JSON.stringify(pack(common)).slice(0,-1);
+  packedFrames.set(payload.cars,prefix);
+ }
+ const tail=JSON.stringify({prediction,medals,streak,human});
+ return prefix+(tail==='{}'?'}':','+tail.slice(1));
+}
+const metrics={steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,roomSeconds:0,stamp:performance.now(),hz:60};
+function report(){const now=performance.now(),secs=(now-metrics.stamp)/1000,active=[...rooms.values()].filter(r=>r.phase==="playing");if(metrics.frames||active.length)console.log("NET5 "+JSON.stringify({activeRooms:active.length,physicsSteps:metrics.steps,averageRoomTickHz:Math.round(metrics.steps/Math.max(.001,metrics.roomSeconds)),schedulerMaxGapMs:Math.round(metrics.maxDelay),snapshots:metrics.snapshots,outKiB:Math.round(metrics.bytes/1024),bufferDrops:metrics.drops,periodSec:Math.round(secs)}));Object.assign(metrics,{steps:0,snapshots:0,bytes:0,drops:0,maxDelay:0,frames:0,roomSeconds:0,stamp:now})}
 function send(p,m){const ws=p.ws;if(!ws||ws.readyState!==WebSocket.OPEN)return false;
  if(m.type==="state"&&!m.ended){const now=performance.now();if(ws.bufferedAmount>24576){p.dropped++;metrics.drops++;p.slowUntil=now+1000;return false}if(p.resumeEnabled&&ws.bufferedAmount>8192)p.slowUntil=now+1000;if(p.resumeEnabled&&now<(p.slowUntil||0)&&now-(p.lastStateAt||0)<95){p.dropped++;metrics.drops++;return false}}
  if(ws.bufferedAmount>262144){ws.close(1013,"Slow connection");return false}
- try{let payload=m;if(m.type==="state"){const r=p.room;payload={...m,serverHz:r?.hz??60,serverGap:r?.gap??0,...(p.resumeEnabled&&!p.spectator&&r?.sim?{streak:r.sim.cars[p.slot]?.streak??0}: {})};if(p.wire===3)payload=pack(payload)}const data=JSON.stringify(payload);ws.send(data);if(m.type==="state"){p.lastStateAt=performance.now();metrics.snapshots++;metrics.bytes+=Buffer.byteLength(data)}return true}catch{return false}
+ try{let payload=m;if(m.type==="state"){const r=p.room;payload={...m,serverHz:r?.hz??60,serverGap:r?.gap??0,...(p.resumeEnabled&&!p.spectator&&r?.sim?{streak:r.sim.cars[p.slot]?.streak??0}: {})};}const data=m.type==="state"&&p.wire===3?compactState(payload):JSON.stringify(payload);ws.send(data);if(m.type==="state"){p.lastStateAt=performance.now();metrics.snapshots++;metrics.bytes+=Buffer.byteLength(data)}return true}catch{return false}
 }
 function broadcast(r,m){for(const p of r.players.values())send(p,m)}
 function reject(p,reason){send(p,{type:"reject",reason})}
@@ -49,7 +62,7 @@ function enter(p,m,create){if(p.room)return reject(p,"Leave your current room fi
  else{const c=String(m.room||"").trim().toUpperCase();if(!/^[A-Z2-9]{6}$/.test(c)||!(r=rooms.get(c)))return reject(p,"Room not found");
  if(r.phase!=="lobby")return reject(p,"Match already started");p.spectator=m.spectator===true;
  if([...r.players.values()].filter(v=>v.spectator===p.spectator).length>=(p.spectator?4:12))return reject(p,"Room full")}
- p.wire=m.wire===3?3:0;p.resumeEnabled=m.resume===1;p.abilities=m.abilities===1;p.token=p.resumeEnabled?randomUUID():null;p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
+ p.classSupport=m.classes===1;p.wire=m.wire===3?3:0;p.resumeEnabled=m.resume===1;p.abilities=m.abilities===1;p.token=p.resumeEnabled?randomUUID():null;p.name=nickname(m.name);p.pref=pref(m.pref);p.style=Math.floor(clamp(Number(m.style),0,3));p.ready=create;p.slot=-1;p.room=r;r.players.set(p.id,p);
  send(p,{type:"welcome",id:p.id,room:r.code,...(p.resumeEnabled?{resumeToken:p.token,resumeGrace:RESUME_GRACE}:{}),admin:p.id===r.owner,slot:-1,spectator:p.spectator,config:r.config});roster(r);
 }
 function start(p,r){if(r.owner!==p.id||r.phase==="playing")return;
@@ -63,8 +76,8 @@ function start(p,r){if(r.owner!==p.id||r.phase==="playing")return;
  drivers.sort((a,b)=>Number(a.pref==="auto")-Number(b.pref==="auto")||Number(b.id===r.owner)-Number(a.id===r.owner));
  for(const v of drivers){let i=r.config.mode==="ffa"||v.pref==="auto"?-1:slots.findIndex(s=>s%2===(v.pref==="red"?1:0));if(i<0)i=0;v.slot=slots.splice(i,1)[0];v.lastInput=0;v.lastAbilitySeq=0}
  const members=[...r.players.values()].map(v=>({id:v.id,slot:v.slot,name:v.name,style:v.style,spectator:v.spectator,conn:{send:m=>send(v,m)}}));
- try{r.abilities=drivers.every(v=>v.abilities)&&!r.config.competitive;r.sim=createSimulation({...r.config,abilities:r.abilities},members);r.phase="playing";r.debt=0;r.last=performance.now();r.snapDebt=0;r.hz=60;r.gap=0;r.tickCount=0;r.tickStamp=r.last;
- for(const v of r.players.values())send(v,{type:"start",...r.config,abilities:r.abilities,slot:v.spectator?0:v.slot,spectator:v.spectator,hostTeam:0,admin:v.id===r.owner});
+ try{r.classes=!r.config.competitive&&drivers.every(v=>v.classSupport)?1:0;r.abilities=drivers.every(v=>v.abilities)&&!r.config.competitive;r.sim=createSimulation({...r.config,classes:r.classes,abilities:r.abilities},members);r.phase="playing";r.debt=0;r.last=performance.now();r.snapDebt=0;r.hz=60;r.gap=0;r.tickCount=0;r.tickStamp=r.last;
+ for(const v of r.players.values())send(v,{type:"start",...r.config,classes:r.classes,abilities:r.abilities,slot:v.spectator?0:v.slot,spectator:v.spectator,hostTeam:0,admin:v.id===r.owner});
  r.sim.broadcastState(.1);
  }catch(e){console.error("simulation start failed",e);r.sim=null;r.phase="lobby";reject(p,"Server could not start the match")}
 }
@@ -110,7 +123,7 @@ wss.on("connection",ws=>{
   const previous=old.ws;clearTimeout(old.detachTimer);old.detachTimer=null;
   old.ws=ws;old.alive=true;old.window=performance.now();old.count=0;old.slowUntil=0;old.lastStateAt=0;p=old;
   if(previous&&previous!==ws)try{previous.close(1000,"Connection replaced")}catch{}
-  send(p,{type:"resumed",id:p.id,room:room.code,admin:p.id===room.owner,slot:p.slot,spectator:p.spectator,phase:room.phase,lastInput:p.lastInput||0,lastAbilitySeq:p.lastAbilitySeq||0,config:{...room.config,abilities:!!room.abilities}});
+  send(p,{type:"resumed",id:p.id,room:room.code,admin:p.id===room.owner,slot:p.slot,spectator:p.spectator,phase:room.phase,lastInput:p.lastInput||0,lastAbilitySeq:p.lastAbilitySeq||0,config:{...room.config,classes:room.classes,abilities:!!room.abilities}});
   roster(room);if(room.sim)room.sim.broadcastState(.05);return;
  }
  try{message(p,m)}catch(e){console.error("message error",e);reject(p,"Server message failed")}
@@ -127,7 +140,7 @@ wss.on("connection",ws=>{
 const heartbeat=setInterval(()=>{for(const ws of wss.clients)ws.heartbeat()},15000);heartbeat.unref();
 const loop=setInterval(()=>{const now=performance.now();
  for(const r of rooms.values())if(r.phase==="playing"&&r.sim){try{
- const gap=now-r.last,dt=Math.min(.25,Math.max(0,gap/1000));r.last=now;r.debt=Math.min(.25,r.debt+dt);let steps=0;metrics.frames++;metrics.maxDelay=Math.max(metrics.maxDelay,gap);r.gap=Math.max(gap,(r.gap||0)*.96);
+ const gap=now-r.last,dt=Math.min(.25,Math.max(0,gap/1000));r.last=now;r.debt=Math.min(.25,r.debt+dt);let steps=0;metrics.frames++;metrics.roomSeconds+=gap/1000;metrics.maxDelay=Math.max(metrics.maxDelay,gap);r.gap=Math.max(gap,(r.gap||0)*.96);
  while(r.debt+1e-8>=STEP&&steps<10&&r.sim.active){r.sim.update(STEP);r.debt-=STEP;steps++;metrics.steps++;r.tickCount++}
  r.snapDebt+=steps; if(r.snapDebt>=3||!r.sim.active){r.snapDebt%=3;r.sim.broadcastState(.05)}if(now-r.tickStamp>=1000){r.hz=Math.round(r.tickCount*1000/(now-r.tickStamp));r.tickCount=0;r.tickStamp=now}
  if(!r.sim.active){r.phase="ended";r.debt=0;roster(r)}
