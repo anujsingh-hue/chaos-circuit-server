@@ -1,4 +1,5 @@
 "use strict";
+const flow = require("./flow.cjs");
 const http = require("node:http");
 const { randomBytes, randomUUID, randomInt } = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
@@ -150,6 +151,8 @@ const metrics = {
   snapshots: 0,
   bytes: 0,
   drops: 0,
+  paced: 0,
+  maxQueue: 0,
   maxDelay: 0,
   simMax: 0,
   sendMax: 0,
@@ -186,6 +189,8 @@ function report() {
       snapshots: metrics.snapshots,
       outKiB: Math.round(metrics.bytes / 1024),
       bufferDrops: metrics.drops,
+      pacedSkips: metrics.paced,
+      queuePeakBytes: metrics.maxQueue,
       periodSec: Math.round(secs),
     };
     // Keep cgroup deltas aligned with the same reporting window as the gaps.
@@ -203,6 +208,8 @@ function report() {
     snapshots: 0,
     bytes: 0,
     drops: 0,
+    paced: 0,
+    maxQueue: 0,
     maxDelay: 0,
     simMax: 0,
     sendMax: 0,
@@ -223,22 +230,13 @@ function send(p, m) {
       ws.close(1013, "Slow connection");
       return false;
     }
-    if (ws.bufferedAmount > 24576) {
+    const queued = ws.bufferedAmount;
+    metrics.maxQueue = Math.max(metrics.maxQueue, queued);
+    if (flow.skip(p, queued, now)) {
       if (m.crates?.length && p.room?.arsenal) p.room.sim.supplyDirty = true;
       p.dropped++;
-      metrics.drops++;
-      p.slowUntil = now + 1000;
-      return false;
-    }
-    if (p.resumeEnabled && ws.bufferedAmount > 8192) p.slowUntil = now + 1000;
-    if (
-      p.resumeEnabled &&
-      now < (p.slowUntil || 0) &&
-      now - (p.lastStateAt || 0) < 95
-    ) {
-      if (m.crates?.length && p.room?.arsenal) p.room.sim.supplyDirty = true;
-      p.dropped++;
-      metrics.drops++;
+      if (queued) metrics.drops++;
+      else metrics.paced++;
       return false;
     }
   }
@@ -268,7 +266,10 @@ function send(p, m) {
     if (m.type === "state") {
       p.lastStateAt = performance.now();
       metrics.snapshots++;
-      metrics.bytes += Buffer.byteLength(data);
+      const bytes = Buffer.byteLength(data);
+      p.worldBytes = p.worldBytes ? (p.worldBytes * 7 + bytes) / 8 : bytes;
+      p.lastWorld = m.stateSeq;
+      metrics.bytes += bytes;
     }
     return true;
   } catch {
@@ -428,6 +429,7 @@ function start(p, r) {
         : slots.findIndex((s) => s % 2 === (v.pref === "red" ? 1 : 0));
     if (i < 0) i = 0;
     v.slot = slots.splice(i, 1)[0];
+    flow.reset(v);
     v.lastInput = 0;
     v.lastAbilitySeq = 0;
   }
@@ -509,7 +511,8 @@ function message(p, m) {
   )
     return;
   if (m.type === "ping") {
-    if (Number.isFinite(m.stamp)) send(p, { type: "pong", stamp: m.stamp });
+    if (Number.isFinite(m.stamp))
+      send(p, { type: "pong", stamp: m.stamp, queue: p.ws.bufferedAmount });
     return;
   }
   if (m.type === "create" || m.type === "join")
@@ -619,6 +622,7 @@ function message(p, m) {
       )
         return;
       p.lastInput = m.seq;
+      flow.feedback(p, m.rx, performance.now());
       const prior = r.sim.remoteInputs.get(p.slot);
       // Preserve a tap that starts and ends between two physics ticks.
       const pending =
@@ -738,7 +742,7 @@ wss.on("connection", (ws) => {
       old.alive = true;
       old.window = performance.now();
       old.count = 0;
-      old.slowUntil = 0;
+      flow.reset(old);
       old.lastStateAt = 0;
       p = old;
       if (previous && previous !== ws)
@@ -864,8 +868,11 @@ function run() {
           metrics.simMax = Math.max(metrics.simMax, performance.now() - start);
           r.debt -= STEP;
           steps++;
+          // Yield after an expensive tick when catching up, without changing
+          // fixed-step physics or discarding accumulated debt.
           metrics.steps++;
           r.tickCount++;
+          if (r.debt >= STEP && performance.now() - now >= 5) break;
         }
         metrics.maxBatch = Math.max(metrics.maxBatch, steps);
         r.snapDebt += steps;

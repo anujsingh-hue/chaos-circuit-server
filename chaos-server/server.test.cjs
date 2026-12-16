@@ -805,3 +805,38 @@ test("four gameplay weapons share damage, cooldown and ammo rules", () => {
     assert.equal(sim.shots[0].v, v);
   }
 });
+
+test("R4 only slows a client with sustained stale echo and recovers after progress", () => {
+  const flow = require("./flow.cjs"),
+    p = { resumeEnabled: true },
+    healthy = { resumeEnabled: true };
+  for (const q of [p, healthy]) flow.reset(q);
+  for (let i = 1; i < 16; i++) {
+    for (const q of [p, healthy]) {
+      q.lastWorld = i + 5;
+      q.lastStateAt = i * 50 - 50;
+    }
+    flow.feedback(healthy, i, i * 50);
+    flow.feedback(p, 1, i * 50);
+    assert.ok(!flow.skip(healthy, 0, i * 50));
+  }
+  assert.ok(flow.skip(p, 0, 750));
+  assert.ok(!flow.skip(p, 0, 800));
+  flow.feedback(p, 999, 800);
+  assert.equal(p.echo, 1);
+  flow.feedback(p, 20, 850);
+  p.lastStateAt = 1000;
+  assert.ok(!flow.skip(p, 0, 1050));
+  flow.reset(p);
+  assert.equal(p.slowUntil, 0);
+  assert.equal(p.echo, 0);
+});
+test("R4 limits queued bytes by payload size, with legacy and draining paths", () => {
+  const flow = require("./flow.cjs"),
+    p = { worldBytes: 1500, lastStateAt: 500, resumeEnabled: true };
+  assert.ok(!flow.skip(p, 0, 550));
+  assert.ok(flow.skip(p, 1600, 550));
+  assert.ok(!flow.skip(p, 0, 600));
+  assert.ok(flow.skip(p, 4500, 700));
+  assert.ok(!flow.skip({ ...p, resumeEnabled: false }, 1600, 550));
+});
