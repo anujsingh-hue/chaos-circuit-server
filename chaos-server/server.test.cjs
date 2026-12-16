@@ -298,9 +298,31 @@ test(
       const sim = rooms.get(wx.room).sim,
         car = sim.cars[sx.slot];
       assert.equal(sx.arsenal, 1);
+      car.shield = 0;
       sim.lootRandom = () => 0;
       const supply = sim.crates[0];
       Object.assign(supply, { x: car.x, z: car.z, y: car.y });
+      // Both transports must see the crate while the owner has one shot.
+      car.weapon = "Rapid";
+      car.ammo = 1;
+      sim.supplyDirty = true;
+      const blocked = await x.wait(
+        (m) =>
+          m.type === "state" &&
+          m.crates?.[0] === supply.code &&
+          m.cars[sx.slot].includes("Rapid"),
+      );
+      const peerBlocked = await y.wait(
+        (m) => m.type === "state" && m.stateSeq === blocked.stateSeq,
+      );
+      assert.equal(blocked.prediction.loot, undefined);
+      assert.deepEqual(blocked.crates, peerBlocked.crates);
+      assert.deepEqual(blocked.cars, peerBlocked.cars);
+      assert.equal(car.ammo, 1);
+      assert.equal(supply.t, 0);
+      car.cd = 0;
+      sim.fire(car);
+      assert.equal(car.weapon, "Blaster");
       const loot = await x.wait(
         (m) => m.type === "state" && m.prediction?.loot === 16,
       );
@@ -420,6 +442,34 @@ test(
       );
       assert.deepEqual(peerOrbit.orbit, orbit.orbit);
       assert.ok(car.orbit > 0 && car.orbit <= 6);
+      // Finish with an active reward and use the ordinary rematch messages.
+      sim.active = false;
+      await z.wait((m) => m.type === "state" && m.ended);
+      y.send({ type: "rematch" });
+      await z.wait((m) => m.type === "roster" && m.list.every((v) => v.ready));
+      z.send({ type: "start" });
+      const again = await z.wait((m) => m.type === "start");
+      assert.equal(again.arsenal, 1);
+      const newSim = rooms.get(wx.room).sim;
+      assert.notEqual(newSim, sim);
+      assert.ok(
+        newSim.cars.every(
+          (c) =>
+            c.weapon === "Blaster" &&
+            c.defAmmo === 0 &&
+            !c.orbitReady &&
+            !c.orbit &&
+            !c.loot,
+        ),
+      );
+      const fresh = await z.wait(
+        (m) =>
+          m.type === "state" &&
+          m.crates?.length &&
+          m.crates.every(Boolean) &&
+          !m.ended,
+      );
+      assert.ok(!fresh.orbit && !fresh.prediction.loot);
       z.send({ type: "leave" });
       y.send({ type: "leave" });
       z.ws.close();

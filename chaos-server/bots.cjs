@@ -319,12 +319,13 @@ module.exports = function installBots(t) {
     return away;
   }
   function plan(c, s) {
+    const canCollect = !t.mystery || arsenal.eligible(c);
     const enemy = s.target,
       d = enemy ? t.dist(c, enemy) : Infinity;
     if (
       s.until > t.elapsed &&
       (["escape", "flank", "retreat", "recover"].includes(s.state) ||
-        (s.state === "collect" && s.goal.t <= 0 && d > 6))
+        (s.state === "collect" && canCollect && s.goal.t <= 0 && d > 6))
     )
       return;
     if (
@@ -364,8 +365,7 @@ module.exports = function installBots(t) {
       if (
         t.mystery &&
         d > 10 &&
-        !c.orbitReady &&
-        !c.orbit &&
+        canCollect &&
         !goal.contested &&
         (t.objective !== "ctf" ||
           (t.flags[1 - c.team].carrier !== c.i &&
@@ -403,11 +403,10 @@ module.exports = function installBots(t) {
     }
     let item = null,
       cost = Infinity;
-    if (d > 9 || c.hp < t.maxHealth * 0.38)
+    if (canCollect && (d > 9 || c.hp < t.maxHealth * 0.38))
       for (const f of t.crates) {
         if (f.t > 0 || Math.abs(c.y - f.y) > 1.2) continue;
         if (t.mystery) {
-          if (c.orbitReady || c.orbit > 0) continue;
           const score =
             t.dist(c, f) -
             (c.weapon === "Blaster" ? 4 : 0) -
@@ -570,6 +569,14 @@ module.exports = function installBots(t) {
       s.target = null;
       s.next = now;
     }
+    // Drop an invalid detour immediately without re-running target selection.
+    if (
+      t.mystery &&
+      s.state === "collect" &&
+      !arsenal.eligible(c) &&
+      now < s.next
+    )
+      plan(c, s);
     const think = now >= s.next;
     if (think && s.state !== "recover") {
       s.next = now + sk.interval + c.i * 0.001;

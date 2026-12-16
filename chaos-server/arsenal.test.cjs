@@ -241,7 +241,7 @@ test("layout stays intact through sparse states and refreshes after mutation and
   assert.equal(b.t, 0);
   assert.equal(b.code, code);
   const c = t.cars[0];
-  Object.assign(c, { x: b.x, y: b.y, z: b.z });
+  Object.assign(c, { x: b.x, y: b.y, z: b.z, shield: 0 });
   assert.ok(a.collect(t, c, t.crates[0]));
   const dirty = a.snapshot(t, 3);
   assert.equal(dirty.crates[0], 0);
@@ -282,4 +282,225 @@ test("bot collects unknown supply, commits to a pass and activates within reach"
   c.brain.next = 0;
   t.bot(c, 1 / 60);
   assert.equal(c.orbit, 6);
+});
+
+function atBox(roll = 0.3) {
+  const t = sim({
+    lootRandom: () => {
+      t.rolls++;
+      return roll;
+    },
+  });
+  t.rolls = 0;
+  t.supplyDirty = false;
+  const [c, d] = t.cars,
+    b = t.crates[0];
+  for (const car of [c, d])
+    Object.assign(car, { x: b.x, z: b.z, y: b.y, shield: 0 });
+  return { t, c, d, b };
+}
+test("unfinished rewards leave crate, inventory, movement, receipt and random stream untouched", () => {
+  for (const equipment of [
+    ...["Rapid", "Rocket", "Scatter"].flatMap((weapon) =>
+      [1, 2, require("./combat.cjs").weapons[weapon].ammo].map((ammo) => ({
+        weapon,
+        ammo,
+      })),
+    ),
+    ...["Mine", "EMP", "Oil"].flatMap((defense) =>
+      [1, 2].map((defAmmo) => ({ defense, defAmmo })),
+    ),
+    { shield: 0.001 },
+    { shield: 5 },
+    { orbit: 0.001 },
+    { orbitReady: true },
+    { dead: 1 },
+  ]) {
+    const { t, c, d, b } = atBox();
+    Object.assign(c, equipment, { speed: 9, vx: 4, vz: 5 });
+    const before = { ...b },
+      prior = { ...c };
+    for (let i = 0; i < 4; i++) assert.equal(a.collect(t, c, b), false);
+    assert.deepEqual(c, prior);
+    assert.deepEqual(b, before);
+    assert.equal(t.rolls, 0);
+    assert.equal(t.supplyDirty, false);
+    assert.ok(a.collect(t, d, b));
+    assert.equal(d.weapon, "Rapid");
+    assert.equal(d.ammo, 24);
+    assert.equal(t.rolls, 1);
+    assert.ok(b.t >= 3 && b.t <= 6);
+  }
+});
+test("the final special round opens the slot, including with a vehicle ability active", () => {
+  for (const weapon of ["Rapid", "Scatter", "Rocket"]) {
+    const { t, c, b } = atBox(0);
+    Object.assign(c, { ammo: 2, weapon, cd: 0, specialTime: 2, style: 0 });
+    t.fire(c);
+    assert.equal(c.ammo, 1);
+    assert.equal(a.collect(t, c, b), false);
+    c.cd = 0;
+    t.fire(c);
+    assert.equal(c.weapon, "Blaster");
+    assert.equal(c.ammo, Infinity);
+    assert.ok(a.collect(t, c, b));
+    assert.ok(c.orbitReady);
+    assert.equal(c.specialTime, 2);
+  }
+});
+test("defensive charges survive blocked placement and EMP; last successful use frees slot", () => {
+  for (const defense of ["Mine", "Oil", "EMP"]) {
+    const { t, c, b } = atBox(0.99);
+    Object.assign(c, { defense, defAmmo: 2, emp: 1 });
+    assert.equal(t.deployTrap(c), false);
+    assert.ok(!a.eligible(c));
+    c.emp = 0;
+    t.blocked = () => true;
+    assert.ok(!t.deployTrap(c));
+    assert.equal(c.defAmmo, 2);
+    c.a = c.z > 0 ? 0 : Math.PI;
+    t.blocked = () => false;
+    assert.ok(t.deployTrap(c));
+    assert.equal(c.defAmmo, 1);
+    assert.ok(!a.collect(t, c, b));
+    c.trapCD = 0;
+    assert.ok(t.deployTrap(c));
+    assert.ok(a.collect(t, c, b));
+    assert.equal(c.shield, 5);
+    assert.ok(!a.eligible(c));
+    c.shield = 0;
+    assert.ok(a.eligible(c));
+  }
+});
+test("queued Orbit survives EMP; active Orbit blocks until interruption or expiry", () => {
+  for (const emp of [true, false]) {
+    const { t, c, b } = atBox();
+    c.orbitReady = true;
+    c.emp = 1;
+    assert.ok(!a.activate(t, c));
+    assert.ok(!a.collect(t, c, b));
+    c.emp = 0;
+    assert.ok(a.activate(t, c));
+    assert.ok(!a.collect(t, c, b));
+    c.emp = emp ? 1 : 0;
+    if (!emp) for (let j = 0; j < 359; j++) a.step(t, 1 / 60);
+    assert.ok(!a.eligible(c));
+    a.step(t, 1 / 60);
+    assert.ok(a.collect(t, c, b));
+    assert.equal(t.rolls, 1);
+  }
+});
+test("instant repair is single-use and does not occupy the slot", () => {
+  const { t, c, b } = atBox(0.82);
+  c.hp = 42;
+  assert.ok(a.collect(t, c, b));
+  assert.equal(c.hp, 77);
+  assert.ok(a.eligible(c));
+  assert.ok(!a.collect(t, c, b));
+  const next = t.crates[1];
+  Object.assign(c, { x: next.x, y: next.y, z: next.z });
+  assert.ok(a.collect(t, c, next));
+  assert.equal(c.hp, 100);
+  assert.equal(t.rolls, 2);
+});
+test("mystery life reset, protection and rematch have a clean loadout; legacy starter is preserved", () => {
+  const { t, c, b, d } = atBox();
+  assert.equal(c.defAmmo, 0);
+  assert.ok(a.collect(t, c, b));
+  const receipt = c.loot;
+  t.damage(c, 999, d);
+  assert.ok(c.dead > 0);
+  assert.equal(c.weapon, "Blaster");
+  assert.ok(!a.eligible(c));
+  assert.equal(c.lootAt, -Infinity);
+  t.resetCar(c);
+  assert.equal(c.defAmmo, 0);
+  assert.ok(c.shield > 0 && !a.eligible(c));
+  c.shield = 0;
+  assert.ok(a.eligible(c));
+  const other = t.crates[1];
+  Object.assign(c, { x: other.x, y: other.y, z: other.z });
+  assert.ok(a.collect(t, c, other));
+  assert.ok(c.loot > receipt);
+  const rematch = sim();
+  assert.ok(
+    rematch.cars.every(
+      (v) => v.defAmmo === 0 && !v.loot && v.weapon === "Blaster",
+    ),
+  );
+  const legacy = sim({ arsenal: 0 });
+  assert.equal(legacy.cars[0].defAmmo, 1);
+  legacy.resetCar(legacy.cars[0]);
+  assert.equal(legacy.cars[0].defAmmo, 1);
+});
+test("idle relocation defers while approached or crowded and resynchronizes the same sector", () => {
+  const { t, c, d, b } = atBox();
+  const g = sim(),
+    code = b.code;
+  a.receive(g, a.snapshot(t, 1));
+  assert.ok(b.moveAt >= 35 && b.moveAt <= 38);
+  t.elapsed = b.moveAt;
+  Object.assign(c, { weapon: "Rapid", ammo: 1 });
+  a.step(t, 1 / 60);
+  assert.equal(b.code, code);
+  assert.equal(b.t, 0);
+  assert.equal(t.rolls, 0);
+  for (const car of t.cars) car.dead = 2;
+  const pool = t.pools[b.sector];
+  t.pools[b.sector] = [];
+  t.elapsed += 2;
+  a.step(t, 1 / 60);
+  assert.equal(b.code, code);
+  assert.equal(b.t, 0);
+  t.pools[b.sector] = pool;
+  t.elapsed += 2;
+  a.step(t, 1 / 60);
+  assert.notEqual(b.code, code);
+  assert.ok(pool.some((p) => p.code === b.code));
+  a.receive(g, a.snapshot(t, 2));
+  assert.equal(g.crates[0].code, b.code);
+  assert.equal(b.t, 0);
+  assert.equal(b.y, t.groundAt(b.x, b.z));
+});
+test("respawn varies between three and six seconds and never rerolls a blocked claim", () => {
+  const { t, c, b } = atBox(0.3);
+  const delays = new Set();
+  for (const v of t.cars) v.dead = 2;
+  for (let i = 0; i < 80; i++) {
+    Object.assign(c, {
+      x: b.x,
+      z: b.z,
+      y: b.y,
+      weapon: "Blaster",
+      ammo: Infinity,
+      dead: 0,
+    });
+    const was = b.code;
+    assert.ok(a.collect(t, c, b));
+    assert.ok(b.t >= 3 && b.t < 6);
+    delays.add(b.t);
+    a.step(t, b.t - 0.01);
+    assert.ok(b.t > 0);
+    assert.equal(b.code, was);
+    a.step(t, 0.01);
+    assert.equal(b.t, 0);
+    assert.notEqual(b.code, was);
+  }
+  assert.ok(delays.size > 1);
+  assert.equal(t.rolls, 80);
+});
+test("bot drops its supply detour when armed and can resume it after the last round", () => {
+  const { t, c, b } = atBox();
+  for (const other of t.cars) if (other !== c) other.dead = 5;
+  for (const box of t.crates) if (box !== b) box.t = 2;
+  t.bot(c, 1 / 60);
+  assert.equal(c.brain.state, "collect");
+  Object.assign(c, { weapon: "Rapid", ammo: 1 });
+  t.bot(c, 1 / 60);
+  assert.notEqual(c.brain.state, "collect");
+  c.cd = 0;
+  t.fire(c);
+  c.brain.next = 0;
+  t.bot(c, 1 / 60);
+  assert.equal(c.brain.state, "collect");
 });

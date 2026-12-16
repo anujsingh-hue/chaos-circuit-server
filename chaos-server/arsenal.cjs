@@ -112,7 +112,7 @@ function candidates(t, grid) {
   }
   return pools;
 }
-function place(t, box) {
+function place(t, box, moving = false) {
   const pool = t.pools[box.sector],
     start = Math.floor(Math.random() * pool.length);
   for (let j = 0; j < pool.length; j++) {
@@ -137,10 +137,12 @@ function place(t, box) {
     box.code = p.code;
     t.supplyDirty = true;
     box.t = 0;
+    // Stagger rotations so a whole sector never needs to refresh at once.
+    box.moveAt = t.elapsed + 35 + Math.random() * 3;
     return true;
   }
   // Never force an invalid spawn when players occupy the available cells.
-  box.t = 0.5;
+  if (!moving) box.t = 0.5;
   return false;
 }
 function start(t, grid) {
@@ -193,16 +195,30 @@ function announce(t, id) {
   );
   t.tone(780, 0.16);
 }
+// Existing equipment is the inventory. No client-supplied flag or second timer.
+// Spawn protection also uses shield. Vehicle abilities use separate fields.
+function eligible(c) {
+  return !(
+    c.dead > 0 ||
+    c.shield > 0 ||
+    c.defAmmo > 0 ||
+    c.orbitReady ||
+    c.orbit > 0 ||
+    (c.weapon !== "Blaster" && c.ammo > 0)
+  );
+}
 function collect(t, c, b) {
   if (
+    !t.mystery ||
+    t.role === "guest" ||
     b.t > 0 ||
-    c.dead > 0 ||
+    !eligible(c) ||
     c.airborne ||
     Math.abs(c.y - b.y) >= 1.2 ||
     !near(b.x, b.z, c, 2.3)
   )
     return false;
-  b.t = 8;
+  b.t = 3 + Math.random() * 3;
   t.supplyDirty = true;
   c.lootAt = t.elapsed;
   const id = reward(t, c, t.lootRandom ? t.lootRandom() : Math.random()),
@@ -220,7 +236,14 @@ function collect(t, c, b) {
   if (c === t.me) announce(t, id);
   return true;
 }
-function reset(c) {
+function reset(c, mystery) {
+  if (mystery) {
+    c.weapon = "Blaster";
+    c.ammo = Infinity;
+    c.defAmmo = 0;
+    // Preserve the monotonically increasing receipt number across lives.
+    c.lootAt = -Infinity;
+  }
   c.orbitReady = false;
   c.orbit = 0;
   c.orbitFire = false;
@@ -294,7 +317,27 @@ function spinStep(t, c, dt) {
 }
 function step(t, dt) {
   for (const c of t.cars) if (c.orbit) spinStep(t, c, dt);
-  for (const b of t.crates) if (b.t > 0 && (b.t -= dt) <= 1e-8) place(t, b);
+  for (const b of t.crates) {
+    if (b.t > 0) {
+      if ((b.t -= dt) <= 1e-8) place(t, b);
+    } else if (t.elapsed >= b.moveAt) {
+      // Leave an approached crate live, including while a blocked driver
+      // crosses it. An unsuccessful move never starts a respawn.
+      b.moveAt = t.elapsed + 2;
+      let approached = false;
+      for (const car of t.cars) {
+        if (
+          car.dead <= 0 &&
+          (near(b.x, b.z, car, 9) ||
+            (car.brain?.state === "collect" && car.brain.goal === b))
+        ) {
+          approached = true;
+          break;
+        }
+      }
+      if (!approached) place(t, b, true);
+    }
+  }
 }
 // Direct transport gets complete positions. Ordered WebSockets refresh on change,
 // resume, skipped layout, and every second. Empty means keep the previous table.
@@ -355,6 +398,7 @@ function receive(t, p) {
 }
 module.exports = {
   start,
+  eligible,
   collect,
   step,
   activate,
