@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node --v8-pool-size=1 --max-opt=2 server.cjs",
-    "test": "node --test server.test.cjs arsenal.test.cjs"
+    "test": "node --test server.test.cjs arsenal.test.cjs security.test.cjs"
   },
   "dependencies": {
     "ws": "^8.18.3"
