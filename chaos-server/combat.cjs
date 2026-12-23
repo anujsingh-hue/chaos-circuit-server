@@ -259,8 +259,19 @@ function pairs(t) {
   const cars=t.cars,n=cars.length;
   // A second separation pass helps crowded pileups. Reverse order on alternate ticks.
   const reverse=(Math.round(t.elapsed*60)&1)===1;
-  for(let pass=0;pass<2;pass++) for(let i=0;i<n;i++) for(let j=i+1;j<n;j++)
-    resolvePair(t,cars[reverse?n-1-i:i],cars[reverse?n-1-j:j],pass===0,pass===0);
+  let contact=false;
+  for(let i=0;i<n;i++) {
+    const a=cars[reverse?n-1-i:i];
+    for(let j=i+1;j<n;j++)
+      if(resolvePair(t,a,cars[reverse?n-1-j:j],true,true))contact=true;
+  }
+  // If no pair changed state, a second overlap-only pass cannot find a
+  // new intersection. Preserve the original order whenever contact occurred.
+  if(!contact)return;
+  for(let i=0;i<n;i++) {
+    const a=cars[reverse?n-1-i:i];
+    for(let j=i+1;j<n;j++)resolvePair(t,a,cars[reverse?n-1-j:j],false,false);
+  }
 }
 function pad(t,c) {
   if(!(c.padCD<=0))return false;
