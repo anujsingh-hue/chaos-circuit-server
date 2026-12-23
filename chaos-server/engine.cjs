@@ -5,28 +5,49 @@ const installBots = require("./bots.cjs"),
 const handling = require("./handling.cjs");
 // Only presentation hooks and room lifecycle are replaced by headless adapters.
 const noop = () => {};
-// Tick-local broad phase. Preserve original slot order for hit tie-breaking.
-function carGrid(cars) {
-  const size = 8, cells = new Map();
-  for (let i = 0; i < cars.length; i++) {
-    const c = cars[i], key = Math.floor(c.x / size) + ":" + Math.floor(c.z / size);
-    let bucket = cells.get(key);
-    if (!bucket) cells.set(key, bucket = []);
-    bucket.push(i);
-  }
-  return (x0, z0, x1, z1) => {
-    const a = Math.floor(x0 / size), b = Math.floor(z0 / size);
-    const c = Math.floor(x1 / size), d = Math.floor(z1 / size);
-    if (!Number.isFinite(a+b+c+d) || (c-a+1)*(d-b+1) >= cars.length) return cars;
-    const ids = [];
-    for (let x = a; x <= c; x++)
-      for (let z = b; z <= d; z++) {
-        const bucket = cells.get(x + ":" + z);
-        if (bucket) for (const i of bucket) ids.push(i);
+// Reusable broad phase per simulation. A bit per slot preserves the original
+// ordering without temporary string keys, maps, sorts or candidate arrays.
+// Queries are consumed synchronously; they must not be nested or retained.
+function createGrid() {
+  const side = 32, offset = 16, size = 8;
+  const cells = new Uint32Array(side * side), result = [];
+  let items = [], usable = false;
+  function build(list) {
+    items = list;
+    cells.fill(0);
+    result.length = 0;
+    usable = list.length <= 32;
+    if (!usable) return;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i], x = Math.floor(item.x / size) + offset,
+        z = Math.floor(item.z / size) + offset;
+      if (!Number.isFinite(x + z) || x < 0 || x >= side || z < 0 || z >= side) {
+        usable = false;
+        return;
       }
-    ids.sort((i,j) => i-j);
-    return ids.map(i => cars[i]);
-  };
+      cells[x * side + z] |= 1 << i;
+    }
+  }
+  function query(x0, z0, x1, z1) {
+    const a = Math.floor(x0 / size) + offset, b = Math.floor(z0 / size) + offset,
+      c = Math.floor(x1 / size) + offset, d = Math.floor(z1 / size) + offset;
+    if (!usable || !Number.isFinite(a+b+c+d) ||
+        a > c || b > d || (c-a+1)*(d-b+1) >= items.length) return items;
+    let mask = 0;
+    for (let x = Math.max(0,a); x <= Math.min(side-1,c); x++)
+      for (let z = Math.max(0,b); z <= Math.min(side-1,d); z++)
+        mask |= cells[x * side + z];
+    let n = 0;
+    while (mask) {
+      const bit = mask & -mask;
+      result[n++] = items[31 - Math.clz32(bit)];
+      mask ^= bit;
+    }
+    result.length = n;
+    return result;
+  }
+  function clear() { items = []; result.length = 0; usable = false; cells.fill(0); }
+  return { build, query, clear };
 }
 
 var W = [
@@ -690,6 +711,9 @@ function Dt(t, o) {
   };
 }
 function Lt(t) {
+  const crateGrid = createGrid(), vehicleGrid = createGrid();
+  const neutral = Object.freeze({ t: 0, s: 0, b: false, f: false, d: false, trap: false });
+  t.clearBroadPhase = () => { crateGrid.clear(); vehicleGrid.clear(); };
   function o(a) {
     ((t.message = a), (t.messageTime = 2));
   }
@@ -1003,6 +1027,7 @@ function Lt(t) {
     list.length = n;
   }
   function r(a) {
+    if (t.disposed || !t.active || t.paused || !Number.isFinite(a) || a <= 0) return;
     if (
       !t.spectating &&
       t.me &&
@@ -1031,13 +1056,16 @@ function Lt(t) {
     for (let e of t.floaters) ((e.t -= a), (e.y += a * 1.5));
     compact(t.floaters, "t");
     // Crate positions remain fixed during driver updates; relocation happens later.
-    const nearbyCrates = carGrid(t.crates);
+    crateGrid.build(t.crates);
+    const nearbyCrates = crateGrid.query;
     for (let e of t.cars) {
       if (t.overdrive) {
         $t(t, e, a, e.pendingAbility || "");
         e.pendingAbility = "";
       }
       if (e.dead > 0) {
+        const input = t.remoteInputs.get(e.i);
+        if (input) { input.tapFire = false; input.tapTrap = false; }
         ((e.dead -= a), e.dead <= 0 && i(e));
         continue;
       }
@@ -1053,7 +1081,7 @@ function Lt(t) {
         let f = e === t.me ? t.control() : t.remoteInputs.get(e.i);
         (e !== t.me &&
           t.clock() - f.at > 600 &&
-          (f = { t: 0, s: 0, b: !1, f: !1, d: !1 }),
+          (f = neutral),
           t.drive(e, f.t, f.s, f.b, a, f.d),
           e !== t.me &&
             Number.isSafeInteger(f.seq) &&
@@ -1063,7 +1091,7 @@ function Lt(t) {
             ? arsenal.input(t, e, f)
             : (f.f || f.tapFire) && t.fire(e, f.assist === !0),
           (f.trap || f.tapTrap) && t.deployTrap(e));
-        f.tapFire = f.tapTrap = false;
+        if (f !== neutral) f.tapFire = f.tapTrap = false;
       } else t.bot(e, a);
       for (let f of t.boostPads)
         e.padCD <= 0 &&
@@ -1133,7 +1161,8 @@ function Lt(t) {
           }
         }
       }
-    const nearbyCars = carGrid(t.cars);
+    vehicleGrid.build(t.cars);
+    const nearbyCars = vehicleGrid.query;
     for (let e of t.traps)
       if (((e.life -= a), (e.arm -= a), !(e.arm > 0 || e.life <= 0))) {
         for (let f of nearbyCars(e.x-1.8,e.z-1.8,e.x+1.8,e.z+1.8))
@@ -1970,6 +1999,7 @@ function te(t) {
     Number.isFinite(v) ? Math.round(v * 100) / 100 : v;
   let ss = 0;
   function o(p) {
+    if (t.disposed) return;
     let c = t.clock();
     if (c - t.lastPing > 2e3) {
       t.lastPing = c;
@@ -2233,6 +2263,22 @@ function createSimulation(config, players, clock = () => performance.now()) {
         seq: 0,
       });
   }
+  t.disposed = false;
+  t.dispose = () => {
+    if (t.disposed) return;
+    t.disposed = true;
+    t.active = false;
+    t.me = null;
+    t.peers.clear();
+    t.remoteInputs.clear();
+    t.rematchVotes.clear();
+    t.clearBroadPhase();
+    for (const key of ["cars", "crates", "shots", "traps", "fx", "marks", "flags", "zones", "feed", "floaters"]) {
+      if (Array.isArray(t[key])) t[key].length = 0;
+    }
+    t.ramPairs?.clear();
+    t.pools = null;
+  };
   t.start();
   t.me = null;
   t.humanMatch =
@@ -2242,3 +2288,4 @@ function createSimulation(config, players, clock = () => performance.now()) {
   return t;
 }
 module.exports = { createSimulation, K };
+

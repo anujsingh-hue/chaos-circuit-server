@@ -304,11 +304,28 @@ function roster(r) {
       room: r.code,
     });
 }
+function disposeRoomSimulation(r) {
+  r.sim?.dispose();
+  r.sim = null;
+}
+function neutralize(p) {
+  const sim = p.room?.sim;
+  if (!sim || p.spectator || p.slot < 0) return;
+  const car = sim.cars[p.slot];
+  if (!car) return;
+  car.pendingAbility = "";
+  sim.remoteInputs.set(p.slot, {
+    t: 0, s: 0, b: false, f: false, d: false, trap: false,
+    assist: false, tapFire: false, tapTrap: false,
+    at: performance.now(), seq: p.lastInput || 0,
+  });
+}
 function remove(p) {
   clearTimeout(p.detachTimer);
   p.detachTimer = null;
   const r = p.room;
   if (!r) return;
+  neutralize(p);
   p.room = null;
   r.players.delete(p.id);
   if (r.sim) {
@@ -319,6 +336,7 @@ function remove(p) {
     }
   }
   if (!r.players.size) {
+    disposeRoomSimulation(r);
     rooms.delete(r.code);
     return;
   }
@@ -329,7 +347,12 @@ function remove(p) {
       next.ready = true;
     } else {
       broadcast(r, { type: "closed", reason: "No drivers remaining" });
-      for (const v of r.players.values()) v.room = null;
+      for (const v of r.players.values()) {
+        clearTimeout(v.detachTimer);
+        v.detachTimer = null;
+        v.room = null;
+      }
+      disposeRoomSimulation(r);
       rooms.delete(r.code);
       return;
     }
@@ -454,6 +477,7 @@ function start(p, r) {
       [...r.players.values()].every((v) => v.arsenal)
         ? 1
         : 0;
+    disposeRoomSimulation(r);
     r.sim = createSimulation(
       {
         ...r.config,
@@ -497,7 +521,7 @@ function start(p, r) {
     r.sim.broadcastState(0.1);
   } catch (e) {
     console.error("simulation start failed", e);
-    r.sim = null;
+    disposeRoomSimulation(r);
     r.phase = "lobby";
     reject(p, "Server could not start the match");
   }
@@ -568,7 +592,7 @@ function message(p, m) {
     case "roomLobby":
       if (admin && r.phase !== "playing") {
         r.phase = "lobby";
-        r.sim = null;
+        disposeRoomSimulation(r);
         for (const v of r.players.values()) v.ready = v.id === r.owner;
         broadcast(r, { type: "roomLobby" });
         roster(r);
@@ -624,8 +648,11 @@ function message(p, m) {
       p.lastInput = m.seq;
       flow.feedback(p, m.rx, performance.now());
       const prior = r.sim.remoteInputs.get(p.slot);
+      const car = r.sim.cars[p.slot];
+      if (!car) return;
       // Preserve a tap that starts and ends between two physics ticks.
       const pending =
+        car.dead <= 0 &&
         prior &&
         prior.seq > 0 &&
         prior.seq !== r.sim.cars[p.slot].inputAck &&
@@ -734,6 +761,7 @@ wss.on("connection", (ws) => {
             m.id === v.id,
         );
       if (!old) return reject(p, "Session expired. Rejoin the room.");
+      neutralize(old);
       const previous = old.ws;
       clearTimeout(old.detachTimer);
       old.detachTimer = null;
@@ -784,26 +812,14 @@ wss.on("connection", (ws) => {
   const detach = () => {
     if (p.ws !== ws) return;
     p.ws = null;
+    if (closed) return;
     if (!p.room) return;
     if (!p.resumeEnabled) {
       remove(p);
       return;
     }
     const r = p.room;
-    if (r.sim && p.slot >= 0 && r.sim.cars[p.slot])
-      r.sim.cars[p.slot].pendingAbility = "";
-    if (r.sim && p.slot >= 0)
-      r.sim.remoteInputs.set(p.slot, {
-        t: 0,
-        s: 0,
-        b: false,
-        f: false,
-        d: false,
-        trap: false,
-        assist: false,
-        at: performance.now(),
-        seq: p.lastInput || 0,
-      });
+    neutralize(p);
     clearTimeout(p.detachTimer);
     p.detachTimer = setTimeout(() => {
       if (!p.ws) remove(p);
@@ -908,7 +924,7 @@ function run() {
       } catch (e) {
         console.error("match tick failed", e);
         r.phase = "lobby";
-        r.sim = null;
+        disposeRoomSimulation(r);
         for (const p of r.players.values()) p.ready = p.id === r.owner;
         broadcast(r, { type: "roomLobby", reason: "Server error" });
         roster(r);
@@ -924,9 +940,17 @@ server.listen(Number(process.env.PORT || 10000), "0.0.0.0", () =>
   ),
 );
 function shutdown() {
-  for (const r of rooms.values())
-    for (const p of r.players.values()) clearTimeout(p.detachTimer);
+  if (closed) return;
   closed = true;
+  for (const r of rooms.values()) {
+    for (const p of r.players.values()) {
+      clearTimeout(p.detachTimer);
+      p.detachTimer = null;
+      p.room = null;
+    }
+    disposeRoomSimulation(r);
+  }
+  rooms.clear();
   clearTimeout(loop);
   clearInterval(heartbeat);
   clearInterval(reporting);
@@ -937,3 +961,4 @@ function shutdown() {
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 module.exports = { server, wss, rooms, shutdown };
+
