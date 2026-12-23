@@ -94,7 +94,7 @@ function rays(t) {
     for(const u of t.bridges||[]) {
       const loc=t.bridgeLocal(u,c,i),co=Math.cos(u.a),si=Math.sin(u.a),
         dx=r*co-a*si,dz=r*si+a*co,half=u.w*.5;
-      if(l<u.h+.08) for(const side of [-1,1]) for(const end of [-1,1]) {
+      if(l<u.h+.08) for(let side=-1;side<=1;side+=2) for(let end=-1;end<=1;end+=2) {
         const x=side*(half-.45),z=end*(u.flat-1);
         f=box(loc.u,loc.v,dx,dz,x-.55,x+.55,z-.55,z+.55,f);
       }
@@ -211,7 +211,11 @@ function resolvePair(t,a,b,sweep=true,damage=true) {
   if(!sweep&&d2>=2.3**2)return false;
   const ax=a.prevX??a.x,az=a.prevZ??a.z,bx=b.prevX??b.x,bz=b.prevZ??b.z;
   const sx=ax-bx,sz=az-bz;
-  const q=sweep?contactTime(sx,sz,x-sx,z-sz,2.3):Infinity;
+  // Conservative swept relative AABB rejection; no possible contact is discarded.
+  if (sweep && d2>=2.3**2 &&
+      (Math.min(sx,x)>2.3 || Math.max(sx,x)<-2.3 ||
+       Math.min(sz,z)>2.3 || Math.max(sz,z)<-2.3)) return false;
+  const q=sweep && d2>=2.3**2 ? contactTime(sx,sz,x-sx,z-sz,2.3):Infinity;
   
   let d;
   if(d2>=2.3**2) {
