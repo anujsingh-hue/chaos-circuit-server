@@ -275,7 +275,7 @@ const radius = 2.95,
 function bladeAngle(left) {
   return (6 - left) * spin;
 }
-function spinStep(t, c, dt) {
+function spinStep(t, c, dt, nearbyCars) {
   if (!c.orbit) return;
   if (c.dead > 0 || c.emp > 0) {
     c.orbit = 0;
@@ -286,7 +286,7 @@ function spinStep(t, c, dt) {
   const angle = bladeAngle(c.orbit);
   const u = Math.sin(angle),
     v = Math.cos(angle);
-  for (const target of t.cars) {
+  for (const target of nearbyCars ? nearbyCars(c.x-4.45,c.z-4.45,c.x+4.45,c.z+4.45) : t.cars) {
     if (
       !t.enemy(c, target) ||
       target.dead > 0 ||
@@ -315,8 +315,8 @@ function spinStep(t, c, dt) {
   c.orbit = handling.decay(c.orbit, dt);
   if (!c.orbit) c.orbitHits = null;
 }
-function step(t, dt) {
-  for (const c of t.cars) if (c.orbit) spinStep(t, c, dt);
+function step(t, dt, nearbyCars) {
+  for (const c of t.cars) if (c.orbit) spinStep(t, c, dt, nearbyCars);
   for (const b of t.crates) {
     if (b.t > 0) {
       if ((b.t -= dt) <= 1e-8) place(t, b);
