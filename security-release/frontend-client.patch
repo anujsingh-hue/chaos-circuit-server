@@ -1,0 +1,149 @@
+--- a/app/client.js
++++ b/app/client.js
+@@ -6374,6 +6374,7 @@
+       )
+         return;
+       t.cloudAdmin = !!v.admin;
++      t.cloudMatch = typeof v.match === "string" ? v.match : null;
+       t.arsenalVersion = v.arsenal === 1 ? 1 : 0;
+       t.specialVersion = v.special === 1 ? 1 : 0;
+       t.classVersion = v.classes === 1 && !v.competitive ? 1 : 0;
+@@ -6502,6 +6503,7 @@
+             (reconnecting && msg.type !== "resume")
+           )
+             return;
++          if ((msg.type === "input" || msg.type === "ability") && t.cloudMatch) msg.match = t.cloudMatch;
+           if (msg.type === "input") {
+             if (ws.bufferedAmount > 1024) return false;
+             if (last) msg.rx = last;
+@@ -6652,6 +6654,8 @@
+             pref: t.$("teamPref").value,
+             spectator: t.spectating,
+             wire: 3,
++            security: 1,
++            profileToken: (()=>{try{return s()?.getItem("cc-secure-profile-token") || undefined;}catch{return undefined;}})(),
+             arsenal: 1,
+             resume: 1,
+             abilities: 1,
+@@ -6701,8 +6705,12 @@
+                       : 15000;
+                   }
+                   t.cloudId = v.id;
++                  if (typeof v.profileToken === "string") { try { s()?.setItem("cc-secure-profile-token",v.profileToken); } catch {} }
++                  if (v.economy && v.profile) t.useSecureProfile(v.profile);
+                   t.roomCode = v.room;
+                   t.cloudAdmin = !!v.admin;
++                  t.cloudMatch = typeof v.match === "string" ? v.match : null;
++                  if (v.economy && v.profile) t.useSecureProfile(v.profile);
+                   t.spectating = !!v.spectator;
+                   t.roomReady = t.cloudAdmin;
+                   i();
+@@ -6731,6 +6739,7 @@
+                   if (v.phase === "playing" && !t.onlineStarted)
+                     cloudStart({
+                       ...v.config,
++                      match:v.match,
+                       slot: v.spectator ? 0 : v.slot,
+                       admin: v.admin,
+                       spectator: v.spectator,
+@@ -6754,6 +6763,13 @@
+                   n("Reconnected · " + t.roomCode);
+                   i();
+                   break;
++                case "profile":
++                  if(v.profile) t.useSecureProfile(v.profile);
++                  break;
++                case "reward":
++                  if(v.profile) t.useSecureProfile(v.profile);
++                  if(v.match===t.cloudMatch) t.$("rewardLine").textContent=v.eligible? "+"+v.coins+" COINS · +"+v.xp+" XP (server verified)": v.unavailable?"Reward storage unavailable.":"No verified reward for this match.";
++                  break;
+                 case "roster":
+                   if (!Array.isArray(v.list)) break;
+                   t.cloudAdmin = !!v.admin;
+@@ -7053,7 +7069,9 @@
+       let x = t.peer;
+       t.specialVersion = 0;
+       t.classVersion = 0;
++      t.restorePracticeProfile?.();
+       t.cloud = false;
++      t.cloudMatch = null;
+       t.cloudAbilities = false;
+       t.cloudReconnecting = false;
+       t.cloudAdmin = false;
+@@ -7138,6 +7156,7 @@
+       });
+     }
+     async function y() {
++      if(t.competitive && t.$("linkMode").value !== "cloud") { n("Competitive requires the dedicated server."); return; }
+       if (t.$("linkMode").value === "cloud") return openCloud(true, "");
+       if (t.role === "offline") {
+         ((t.role = "host"), i(), n("Connecting to room service\u2026"));
+@@ -7444,6 +7463,7 @@
+       }
+     }
+     function m() {
++      if(t.competitive && !t.cloud) { n("Competitive requires the dedicated server."); return; }
+       if (t.cloud) {
+         if (t.cloudAdmin && t.cloudId)
+           f(t.hostConn, { type: "start", config: h() });
+@@ -8327,6 +8347,7 @@
+         "Off-road truck",
+       ];
+     function h() {
++      if(t.cloud && t.secureProfile) return;
+       tt(s(), it, t.profile) ||
+         (t.$("error").textContent =
+           "Storage unavailable. Progress is temporary.");
+@@ -8335,6 +8356,7 @@
+       return 1 + Math.floor(t.profile.xp / 250);
+     }
+     function c() {
++      t.$("wallet").title=t.secureProfile?"Server-verified online wallet":"Local practice wallet (unverified)";
+       (t.homeTab === "profile" && t.paintAwards(),
+         (t.$("lobbyLevel").textContent = t.$("profileLevel").textContent = p()),
+         (t.$("lobbyCoins").textContent = t.profile.coins.toLocaleString()),
+@@ -8370,6 +8392,11 @@
+     }
+     function i(r, a) {
+       if (t.rewarded) return;
++      if(t.role !== "offline") {
++        t.rewarded = true;
++        t.$("rewardLine").textContent=t.secureProfile?"Waiting for server-verified reward…":"Unverified match · no protected progression.";
++        return;
++      }
+       if (((t.rewarded = !0), t.spectating)) {
+         t.$("rewardLine").textContent = "Spectators do not earn match rewards.";
+         return;
+@@ -8425,6 +8452,20 @@
+         (t.$("rewardLine").textContent =
+           "+" + l + " COINS  \xB7  +" + e + " XP"));
+     }
++    t.useSecureProfile = profile => {
++      if(!t.cloud || !profile || !Array.isArray(profile.owned)) return;
++      if(!t.secureProfile) t.practiceProfile=t.profile;
++      t.secureProfile=true;
++      t.profile={...profile,name:t.practiceProfile?.name||"Player",history:[]};
++      t.settings.kart=t.profile.selected;
++      if(!t.active) { t.applySettings(); t.garagePreview?.(); }
++      c();
++    };
++    t.restorePracticeProfile = () => {
++      if(!t.secureProfile) return;
++      t.profile=t.practiceProfile||Tt(s());t.practiceProfile=null;t.secureProfile=false;
++      t.settings.kart=t.profile.selected;t.applySettings();c();
++    };
+     Object.assign(t, {
+       kartNames: o,
+       kartDescriptions: n,
+@@ -8602,6 +8643,11 @@
+     ),
+       (t.$("buyKart").onclick = () => {
+         let a = t.shopKart;
++        if(t.cloud) {
++          if(t.secureProfile && !t.active && t.hostConn?.open) t.send(t.hostConn,{type:"purchase",style:a});
++          else t.notify("Secure garage unavailable for this room");
++          return;
++        }
+         if (!t.profile.owned.includes(a)) {
+           if (t.profile.coins < t.kartPrices[a]) return;
+           ((t.profile.coins -= t.kartPrices[a]), t.profile.owned.push(a));
