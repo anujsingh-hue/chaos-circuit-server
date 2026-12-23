@@ -504,3 +504,46 @@ test("bot drops its supply detour when armed and can resume it after the last ro
   t.bot(c, 1 / 60);
   assert.equal(c.brain.state, "collect");
 });
+
+
+test("paused or zero-time updates cannot consume input, change physics or advance time", () => {
+  const t = sim();
+  const car = t.cars[0];
+  car.energy = 100;
+  car.pendingAbility = "dash";
+  const before = [t.elapsed, t.time, car.x, car.z, car.energy];
+  for (const dt of [0, -1, NaN, Infinity]) t.update(dt);
+  t.paused = true;
+  t.update(1 / 60);
+  assert.deepEqual([t.elapsed, t.time, car.x, car.z, car.energy], before);
+  assert.equal(car.pendingAbility, "dash");
+  t.paused = false;
+  t.update(1 / 60);
+  assert.ok(t.elapsed > before[0]);
+});
+
+test("disposing simulations is idempotent and isolates later matches", () => {
+  const a = sim(), b = sim();
+  a.dispose();
+  a.dispose();
+  a.update(1 / 60);
+  a.broadcastState(1);
+  assert.equal(a.active, false);
+  assert.equal(a.cars.length, 0);
+  assert.equal(a.peers.size, 0);
+  assert.equal(a.remoteInputs.size, 0);
+  assert.equal(b.cars.length, 4);
+  b.update(1 / 60);
+  assert.ok(b.elapsed > 0);
+});
+
+test("dead drivers do not retain queued fire or trap taps across respawn", () => {
+  const t = sim(), c = t.cars[0];
+  t.remoteInputs.set(0, {t:0,s:0,b:false,f:false,d:false,trap:false,
+    tapFire:true,tapTrap:true,at:t.clock(),seq:1});
+  c.dead = 0.01;
+  t.update(1 / 60);
+  assert.equal(c.dead, 0);
+  assert.equal(t.remoteInputs.get(0).tapFire, false);
+  assert.equal(t.remoteInputs.get(0).tapTrap, false);
+});
