@@ -6,6 +6,30 @@ const handling = require("./handling.cjs");
 // Only presentation hooks and room lifecycle are replaced by headless adapters.
 const document = { hidden: false };
 const noop = () => {};
+// Tick-local broad phase. Preserve original slot order for hit tie-breaking.
+function carGrid(cars) {
+  const size = 8, cells = new Map();
+  for (let i = 0; i < cars.length; i++) {
+    const c = cars[i], key = Math.floor(c.x / size) + ":" + Math.floor(c.z / size);
+    let bucket = cells.get(key);
+    if (!bucket) cells.set(key, bucket = []);
+    bucket.push(i);
+  }
+  return (x0, z0, x1, z1) => {
+    const a = Math.floor(x0 / size), b = Math.floor(z0 / size);
+    const c = Math.floor(x1 / size), d = Math.floor(z1 / size);
+    if (!Number.isFinite(a+b+c+d) || (c-a+1)*(d-b+1) >= cars.length) return cars;
+    const ids = [];
+    for (let x = a; x <= c; x++)
+      for (let z = b; z <= d; z++) {
+        const bucket = cells.get(x + ":" + z);
+        if (bucket) for (const i of bucket) ids.push(i);
+      }
+    ids.sort((i,j) => i-j);
+    return ids.map(i => cars[i]);
+  };
+}
+
 var W = [
     ["First blood", "Score the first elimination of a match.", "I"],
     ["Double kill", "Get two kills within five seconds.", "2"],
@@ -1108,9 +1132,10 @@ function Lt(t) {
           }
         }
       }
+    const nearbyCars = carGrid(t.cars);
     for (let e of t.traps)
       if (((e.life -= a), (e.arm -= a), !(e.arm > 0 || e.life <= 0))) {
-        for (let f of t.cars)
+        for (let f of nearbyCars(e.x-1.8,e.z-1.8,e.x+1.8,e.z+1.8))
           if (!(
             !t.enemy(e.owner, f) ||
             f.dead > 0 ||
@@ -1141,7 +1166,7 @@ function Lt(t) {
           }
       }
     compact(t.traps, "life");
-    if (t.mystery) arsenal.step(t, a);
+    if (t.mystery) arsenal.step(t, a, nearbyCars);
     else for (let e of t.crates) e.t = Math.max(0, e.t - a);
     for (let e of t.shots) {
       ((e.life -= a),
@@ -1158,7 +1183,7 @@ function Lt(t) {
         w = t.rayWall(e.px, e.pz, b, m, e.y || 0.78, y + 1e-5),
         g = null,
         x = w;
-      for (let C of t.cars) {
+      for (let C of nearbyCars(Math.min(e.px,e.x)-1.4,Math.min(e.pz,e.z)-1.4,Math.max(e.px,e.x)+1.4,Math.max(e.pz,e.z)+1.4)) {
         if (
           !t.enemy(e.owner, C) ||
           C.dead > 0 ||
