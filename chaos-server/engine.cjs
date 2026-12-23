@@ -1031,6 +1031,8 @@ function Lt(t) {
     compact(t.feed, "t");
     for (let e of t.floaters) ((e.t -= a), (e.y += a * 1.5));
     compact(t.floaters, "t");
+    // Crate positions remain fixed during driver updates; relocation happens later.
+    const nearbyCrates = carGrid(t.crates);
     for (let e of t.cars) {
       if (t.overdrive) {
         $t(t, e, a, e.pendingAbility || "");
@@ -1075,7 +1077,7 @@ function Lt(t) {
           (e.nitro = Math.min(100, e.nitro + 20)),
           e === t.me && o("BOOST PAD"));
       if (t.mystery) {
-        for (const box of t.crates)
+        for (const box of nearbyCrates(e.x-2.3,e.z-2.3,e.x+2.3,e.z+2.3))
           if (
             box.t <= 0 &&
             Math.abs(e.x - box.x) < 2.3 &&
@@ -1083,7 +1085,7 @@ function Lt(t) {
           )
             break;
       } else
-        for (let f of t.crates)
+        for (let f of nearbyCrates(e.x-2.3,e.z-2.3,e.x+2.3,e.z+2.3))
           f.t <= 0 &&
             Math.abs(e.x - f.x) < 2.3 &&
             Math.abs(e.z - f.z) < 2.3 &&
