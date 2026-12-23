@@ -277,7 +277,7 @@ module.exports = function installBots(t) {
       s.last = { x: best.x, z: best.z };
       s.seen = t.elapsed;
       s.aim = { x: best.x + best.vx * lead, z: best.z + best.vz * lead };
-      s.error = (Math.random() * 2 - 1) * skill.error;
+      s.error = ((t.random || Math.random)() * 2 - 1) * skill.error;
     }
   }
   function objective(c, s) {
@@ -488,7 +488,7 @@ module.exports = function installBots(t) {
       !handling.canUse(t, c) ||
       c.shield > 0 ||
       blocked ||
-      Math.random() > skill().chance
+      (t.random || Math.random)() > skill().chance
     )
       return;
     const a = s.target;
@@ -755,7 +755,7 @@ module.exports = function installBots(t) {
       c.defAmmo > 0 &&
       d < 8 &&
       Math.abs(aim) > 2.45 &&
-      Math.random() < dt * 1.4
+      (t.random || Math.random)() < dt * 1.4
     )
       t.deployTrap(c);
     if (
