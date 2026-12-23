@@ -620,10 +620,12 @@ function et(t, o) {
   return c;
 }
 function Te(t, o) {
+  const ridge = 0.32 * Math.exp(-(((Math.abs(t) - 35) / 5) ** 2)) * Math.sin(o * 0.41);
+  if(Math.max(Math.abs(t),Math.abs(o))*1.123<29) return ridge+0;
   let n = (t ** 6 + o ** 6) ** 0.16666666666666666,
     h = Math.min(1, Math.max(0, (n - 29) / 15));
   return (
-    0.32 * Math.exp(-(((Math.abs(t) - 35) / 5) ** 2)) * Math.sin(o * 0.41) +
+    ridge +
     h *
       h *
       (3 - 2 * h) *
@@ -686,14 +688,14 @@ function $t(t, o, n, h = "") {
   return true;
 }
 function Dt(t, o) {
-  if (t === "factory") return (h, p) => Te(h / o, p / o);
   let n = (h) => ((h = Math.min(1, Math.max(0, h))), h * h * (3 - 2 * h));
-  return (h, p) => {
+  const height = t === "factory" ? (h, p) => Te(h / o, p / o) : (h, p) => {
     let c = h / o,
       i = p / o,
       r = Math.abs(c),
-      a = Math.abs(i),
-      l = (c ** 6 + i ** 6) ** (1 / 6);
+      a = Math.abs(i);
+    if ((t === "neon" || t === "ice") && Math.max(r,a)*1.123 < (t === "neon" ? 29 : 24)) return 0;
+    const l = (c ** 6 + i ** 6) ** (1 / 6);
     return t === "neon"
       ? n((l - 29) / 14) *
           (1.12 + 0.39 * Math.sin((c + i) * 0.23)) *
@@ -709,6 +711,19 @@ function Dt(t, o) {
               0.23 * Math.sin(i * 0.33)) +
           n((l - 32) / 13) * (1.18 + 0.69 * Math.cos((c - i) * 0.25));
   };
+  // Conservative analytical height bound over a segment's enclosing rectangle.
+  // 1.123 exceeds 2^(1/6); all smoothing factors are monotone in their inputs.
+  // Only skip samples when the entire heightfield is below the ray plane.
+  height.upperBound = (x0, z0, x1, z1) => {
+    const x = Math.max(Math.abs(x0), Math.abs(x1)) / o;
+    const z = Math.max(Math.abs(z0), Math.abs(z1)) / o;
+    const l = Math.max(x,z)*1.123;
+    if (t === "factory") return .32 + 2.65*n((l-29)/15);
+    if (t === "neon") return 1.51*n((l-29)/14);
+    if (t === "ice") return 2.19*n((l-24)/18);
+    return 1.04 + 1.87*n((l-32)/13);
+  };
+  return height;
 }
 function Lt(t) {
   const crateGrid = createGrid(), vehicleGrid = createGrid();
@@ -2111,16 +2126,19 @@ function te(t) {
       const seen = (r.seen ??= new Map());
       let redacted = false;
       const concealed = [];
-      const cars = i.cars.map((row,idx)=>{
+      let cars = i.cars;
+      for(let idx=0;idx<i.cars.length;idx++){
+        const row=i.cars[idx];
         const target=t.cars[idx];
-        if(!handling.hidden(t,car,target)) {seen.set(idx,row);return row;}
+        if(!handling.hidden(t,car,target)) {seen.set(idx,row);continue;}
+        if(!redacted) cars=i.cars.slice();
         redacted=true; concealed.push(target);
         const last=seen.get(idx);
         // First snapshot can theoretically occur after activation; do not leak
         // live pose in that case. Public scoreboard fields remain current.
         const safe=last || {...row,x:0,y:0,z:0,a:0,pitch:0,bank:0,roll:0,travel:0,loadPitch:0,bridge:-1,rampId:-1,spin:0,steer:0,attackX:0,attackZ:0};
-        return {...safe,k:row.k,d:row.d,dead:row.dead,speed:0,boosting:false};
-      });
+        cars[idx]={...safe,k:row.k,d:row.d,dead:row.dead,speed:0,boosting:false};
+      }
       const visible = redacted ? {...i,cars,fx:i.fx.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4)),
         floaters:i.floaters.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4))} : i;
       t.send(r.conn, {
