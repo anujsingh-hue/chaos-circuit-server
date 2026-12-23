@@ -7,6 +7,8 @@ module.exports = function installBots(t) {
     n = new Uint8Array(o * o),
     h = new Int16Array(o * o),
     p = new Int16Array(o * o),
+    edges = new Int16Array(o*o*8),
+    degree = new Uint8Array(o*o),
     c = (m) => (m % o) * 2 - t.LIMIT,
     i = (m) => Math.floor(m / o) * 2 - t.LIMIT,
     r = (m, w) =>
@@ -44,6 +46,18 @@ module.exports = function installBots(t) {
           }
         }
       n[m] = Number(x);
+    }
+    // The navigation grid is static for this match. Precompute legal edges in
+    // original BFS order, including the same diagonal corner constraints.
+    edges = new Int16Array(n.length*8);
+    degree = new Uint8Array(n.length);
+    for(let v=0;v<n.length;v++) {
+      const k=v%o;
+      for(let M=0;M<8;M++) {
+        const T=v+f[M], dx=(T%o)-k;
+        if(!n[T] || Math.abs(dx)>1 || (M>3 && (!n[v+dx] || !n[T-dx]))) continue;
+        edges[v*8+degree[v]++]=T;
+      }
     }
     arsenal.start(t, n);
   }
@@ -98,15 +112,10 @@ module.exports = function installBots(t) {
     (h.fill(-1), (h[x] = x), (p[0] = x));
     let d = 1;
     for (let z = 0; z < d && h[g] < 0; z++) {
-      let v = p[z],
-        k = v % o;
-      for (let M = 0; M < 8; M++) {
-        let T = v + f[M];
-        !n[T] ||
-          h[T] >= 0 ||
-          Math.abs((T % o) - k) > 1 ||
-          (M > 3 && (!n[v + ((T % o) - k)] || !n[T - ((T % o) - k)])) ||
-          ((h[T] = v), (p[d++] = T));
+      const v=p[z],base=v*8,end=base+degree[v];
+      for(let M=base;M<end;M++) {
+        const T=edges[M];
+        if(h[T]<0) {h[T]=v;p[d++]=T;}
       }
     }
     if (h[g] < 0) return null;
