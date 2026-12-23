@@ -114,7 +114,7 @@ function candidates(t, grid) {
 }
 function place(t, box, moving = false) {
   const pool = t.pools[box.sector],
-    start = Math.floor(Math.random() * pool.length);
+    start = Math.floor((t.random || Math.random)() * pool.length);
   for (let j = 0; j < pool.length; j++) {
     const p = pool[(start + j) % pool.length];
     if (box.code && near(p.x, p.z, box, 6)) continue;
@@ -138,7 +138,7 @@ function place(t, box, moving = false) {
     t.supplyDirty = true;
     box.t = 0;
     // Stagger rotations so a whole sector never needs to refresh at once.
-    box.moveAt = t.elapsed + 35 + Math.random() * 3;
+    box.moveAt = t.elapsed + 35 + (t.random || Math.random)() * 3;
     return true;
   }
   // Never force an invalid spawn when players occupy the available cells.
@@ -150,7 +150,7 @@ function start(t, grid) {
   t.pools = null;
   t.lastLoot = 0;
   if (!t.mystery) return;
-  const offset = Math.floor(Math.random() * 4);
+  const offset = Math.floor((t.random || Math.random)() * 4);
   for (let j = 0; j < t.crates.length; j++) {
     const b = t.crates[j];
     b.kind = "Mystery";
@@ -218,10 +218,10 @@ function collect(t, c, b) {
     !near(b.x, b.z, c, 2.3)
   )
     return false;
-  b.t = 3 + Math.random() * 3;
+  b.t = 3 + (t.random || Math.random)() * 3;
   t.supplyDirty = true;
   c.lootAt = t.elapsed;
-  const id = reward(t, c, t.lootRandom ? t.lootRandom() : Math.random()),
+  const id = reward(t, c, t.lootRandom ? t.lootRandom() : (t.random || Math.random)()),
     name = names[id];
   if (!id) c.orbitReady = true;
   else if (id <= 3) {
