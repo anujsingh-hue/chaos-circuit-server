@@ -1,5 +1,9 @@
 "use strict";
 const flow = require("./flow.cjs");
+const security = require("./security.cjs");
+const {createEconomy,rewardFor} = require("./economy.cjs");
+const economy = createEconomy();
+const accounts = new Map();
 const http = require("node:http");
 const { randomBytes, randomUUID, randomInt } = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
@@ -13,10 +17,7 @@ const rooms = new Map(),
 const pick = (v, a, d) => (a.includes(v) ? v : d);
 const clamp = (x, a, b) =>
   Number.isFinite(x) ? Math.max(a, Math.min(b, x)) : 0;
-const nickname = (x) =>
-  String(x || "Driver")
-    .trim()
-    .slice(0, 16) || "Driver";
+const nickname = security.name;
 const pref = (x) => pick(x, ["blue", "red", "auto"], "auto");
 function config(x = {}) {
   if (!x || typeof x !== "object") x = {};
@@ -27,12 +28,12 @@ function config(x = {}) {
     map: pick(x.map, ["neon", "desert", "ice", "factory"], "neon"),
     duration: competitive
       ? 180
-      : pick(Number(x.duration), [120, 180, 300], 180),
+      : pick(x.duration, [120, 180, 300], 180),
     objective:
       mode === "ffa" ? "dm" : pick(x.objective, ["dm", "ctf", "dom"], "dm"),
     maxHealth: competitive
       ? 100
-      : pick(Number(x.maxHealth), [60, 100, 150], 100),
+      : pick(x.maxHealth, [60, 100, 150], 100),
     weaponRules: competitive
       ? "basic"
       : pick(x.weaponRules, ["all", "noTraps", "basic"], "all"),
@@ -327,6 +328,8 @@ function remove(p) {
   if (!r) return;
   neutralize(p);
   p.room = null;
+  if(p.account && accounts.get(p.account)===p) accounts.delete(p.account);
+  p.account=null; p.wallet=null; p.profileToken=null;
   r.players.delete(p.id);
   if (r.sim) {
     r.sim.peers.delete(p.id);
@@ -351,6 +354,7 @@ function remove(p) {
         clearTimeout(v.detachTimer);
         v.detachTimer = null;
         v.room = null;
+        if(v.account && accounts.get(v.account)===v) accounts.delete(v.account);
       }
       disposeRoomSimulation(r);
       rooms.delete(r.code);
@@ -359,7 +363,22 @@ function remove(p) {
   }
   roster(r);
 }
-function enter(p, m, create) {
+async function enter(p, m, create) {
+  if (p.entering) return;
+  if (p.room) return reject(p, "Leave your current room first");
+  p.entering = true; p.cancelEntry = false;
+  try {
+    if (economy.enabled && m.security === 1 && (create || m.spectator !== true)) {
+      const identity = await economy.open(m.profileToken);
+      if (p.cancelEntry || !p.ws || p.ws.readyState !== WebSocket.OPEN) return;
+      if (accounts.has(identity.account) && accounts.get(identity.account) !== p) return reject(p, "Profile already connected");
+      p.account = identity.account; p.wallet = identity.profile; p.profileToken = identity.token;
+    }
+    return enterRoom(p,m,create);
+  } catch { reject(p,"Secure profile unavailable; retry later"); }
+  finally { p.entering = false; if(!p.room) {p.account=null;p.wallet=null;p.profileToken=null;} }
+}
+function enterRoom(p, m, create) {
   if (p.room) return reject(p, "Leave your current room first");
   let r;
   if (create) {
@@ -377,9 +396,7 @@ function enter(p, m, create) {
     rooms.set(r.code, r);
     p.spectator = false;
   } else {
-    const c = String(m.room || "")
-      .trim()
-      .toUpperCase();
+    const c = security.roomCode(m.room);
     if (!/^[A-Z2-9]{6}$/.test(c) || !(r = rooms.get(c)))
       return reject(p, "Room not found");
     if (r.phase !== "lobby") return reject(p, "Match already started");
@@ -390,6 +407,7 @@ function enter(p, m, create) {
     )
       return reject(p, "Room full");
   }
+  p.secure = m.security === 1;
   p.binary = m.binary === 1;
   p.arsenal = m.arsenal === 1;
   p.special = m.special === 1;
@@ -400,13 +418,16 @@ function enter(p, m, create) {
   p.token = p.resumeEnabled ? randomUUID() : null;
   p.name = nickname(m.name);
   p.pref = pref(m.pref);
-  p.style = Math.floor(clamp(Number(m.style), 0, 3));
+  p.style = p.wallet ? p.wallet.selected : economy.enabled ? 0 : security.style(m.style);
   p.ready = create;
   p.slot = -1;
   p.room = r;
   r.players.set(p.id, p);
+  if (p.account) accounts.set(p.account,p);
   send(p, {
     type: "welcome",
+    economy: !!p.wallet,
+    ...(p.wallet ? {profile:p.wallet,profileToken:p.profileToken} : {}),
     id: p.id,
     room: r.code,
     ...(p.resumeEnabled
@@ -432,6 +453,7 @@ function start(p, r) {
   const drivers = [...r.players.values()].filter((v) => !v.spectator),
     n = K[r.config.mode][0];
   if (drivers.length < 2) return reject(p, "Invite at least one friend");
+  if (drivers.some(v=>v.purchasing)) return reject(p,"Wait for vehicle purchase");
   if (drivers.some((v) => !v.ws || v.ws.readyState !== WebSocket.OPEN))
     return reject(p, "Waiting for disconnected drivers to return");
   if (drivers.length > n) return reject(p, "Select a larger mode");
@@ -455,6 +477,7 @@ function start(p, r) {
     flow.reset(v);
     v.lastInput = 0;
     v.lastAbilitySeq = 0;
+    v.lastAbilityAt = undefined;
   }
   const members = [...r.players.values()].map((v) => ({
     id: v.id,
@@ -489,6 +512,8 @@ function start(p, r) {
       },
       members,
     );
+    r.matchId = randomUUID();
+    r.rewarded = false;
     r.phase = "playing";
     r.debt = 0;
     r.last = performance.now();
@@ -508,6 +533,7 @@ function start(p, r) {
     for (const v of r.players.values())
       send(v, {
         type: "start",
+        match: r.matchId,
         ...r.config,
         classes: r.classes,
         special: r.special,
@@ -534,6 +560,11 @@ function message(p, m) {
     typeof m.type !== "string"
   )
     return;
+  if (m.type !== "input" && m.type !== "ability") {
+    const now = performance.now();
+    if (!p.controlAt || now - p.controlAt > 1000) { p.controlAt = now; p.controls = 0; }
+    if (++p.controls > 18) return;
+  }
   if (m.type === "ping") {
     if (Number.isFinite(m.stamp))
       send(p, { type: "pong", stamp: m.stamp, queue: p.ws.bufferedAmount });
@@ -541,32 +572,34 @@ function message(p, m) {
   }
   if (m.type === "create" || m.type === "join")
     return enter(p, m, m.type === "create");
-  if (m.type === "leave") return remove(p);
+  if (m.type === "leave") { p.cancelEntry = true; return remove(p); }
   const r = p.room;
   if (!r) return;
-  if (m.type !== "input" && m.type !== "ability") {
-    const now = performance.now();
-    if (!p.controlAt || now - p.controlAt > 1000) {
-      p.controlAt = now;
-      p.controls = 0;
-    }
-    if (++p.controls > 18) return;
-  }
   const admin = p.id === r.owner;
   switch (m.type) {
     case "hello":
       if (r.phase === "lobby") {
         if (
           p.name === nickname(m.name) &&
-          p.style === Math.floor(clamp(Number(m.style), 0, 3)) &&
+          p.style === (p.wallet ? p.wallet.selected : economy.enabled ? 0 : security.style(m.style)) &&
           p.pref === pref(m.pref)
         )
           return;
         p.name = nickname(m.name);
-        p.style = Math.floor(clamp(Number(m.style), 0, 3));
+        p.style = p.wallet ? p.wallet.selected : economy.enabled ? 0 : security.style(m.style);
         p.pref = pref(m.pref);
         roster(r);
       }
+      break;
+    case "purchase":
+      if (r.phase !== "lobby" || p.spectator || !p.account || p.purchasing) return;
+      p.purchasing = true;
+      { const account=p.account;
+      economy.purchase(account,m.style).then(profile=>{
+        if(p.account!==account || p.room!==r) return;
+        p.wallet=profile; if(r.phase==="lobby") p.style=profile.selected;
+        send(p,{type:"profile",profile}); roster(r);
+      }).catch(()=>reject(p,"Purchase not authorized")).finally(()=>{p.purchasing=false;}); }
       break;
     case "ready":
       if (
@@ -612,15 +645,17 @@ function message(p, m) {
         !p.abilities ||
         !r.sim ||
         p.slot < 0 ||
-        !Number.isSafeInteger(m.seq) ||
-        m.seq <= p.lastAbilitySeq ||
-        m.seq < 1 ||
+        !security.epochOK(p,r,m) ||
+        !security.nextSeq(m.seq,p.lastAbilitySeq) ||
         !(
           ["dash", "pulse", "clock"].includes(m.action) ||
           (r.special === 1 && p.special && m.action === "special")
         )
       )
         return;
+      const now = performance.now();
+      if (p.lastAbilityAt !== undefined && now - p.lastAbilityAt < 80) return;
+      p.lastAbilityAt = now;
       p.lastAbilitySeq = m.seq;
       const c = r.sim.cars[p.slot];
       if (
@@ -640,11 +675,12 @@ function message(p, m) {
         p.spectator ||
         !r.sim ||
         p.slot < 0 ||
-        !Number.isSafeInteger(m.seq) ||
-        m.seq < 1 ||
-        m.seq <= p.lastInput
+        !security.epochOK(p,r,m) ||
+        !security.nextSeq(m.seq,p.lastInput)
       )
         return;
+      const controls = security.input(m,r.config.competitive);
+      if (!controls) return;
       p.lastInput = m.seq;
       flow.feedback(p, m.rx, performance.now());
       const prior = r.sim.remoteInputs.get(p.slot);
@@ -658,15 +694,9 @@ function message(p, m) {
         prior.seq !== r.sim.cars[p.slot].inputAck &&
         performance.now() - prior.at < 100;
       r.sim.remoteInputs.set(p.slot, {
-        t: clamp(m.t, -1, 1),
-        s: clamp(m.s, -1, 1),
-        b: m.b === true,
-        f: m.f === true,
+        ...controls,
         tapFire: !!(pending && (prior.f || prior.tapFire)),
-        d: m.d === true,
-        trap: m.trap === true,
         tapTrap: !!(pending && (prior.trap || prior.tapTrap)),
-        assist: !r.config.competitive && m.assist === true,
         at: performance.now(),
         seq: m.seq,
       });
@@ -746,18 +776,13 @@ wss.on("connection", (ws) => {
       return;
     }
     if (m?.type === "resume" && !p.room) {
-      const room = rooms.get(
-        String(m.room || "")
-          .trim()
-          .toUpperCase(),
-      );
+      const room = rooms.get(security.roomCode(m.room));
       const old =
         room &&
         [...room.players.values()].find(
           (v) =>
             v.resumeEnabled &&
-            typeof m.token === "string" &&
-            m.token === v.token &&
+            security.sameToken(m.token,v.token) &&
             m.id === v.id,
         );
       if (!old) return reject(p, "Session expired. Rejoin the room.");
@@ -768,8 +793,7 @@ wss.on("connection", (ws) => {
       old.binary = m.binary === 1;
       old.ws = ws;
       old.alive = true;
-      old.window = performance.now();
-      old.count = 0;
+      // Preserve the session rate window across socket replacement.
       flow.reset(old);
       old.lastStateAt = 0;
       p = old;
@@ -785,6 +809,8 @@ wss.on("connection", (ws) => {
         slot: p.slot,
         spectator: p.spectator,
         phase: room.phase,
+        match: room.matchId,
+        ...(p.wallet ? {profile:p.wallet,economy:true} : {}),
         lastInput: p.lastInput || 0,
         lastAbilitySeq: p.lastAbilitySeq || 0,
         config: {
@@ -841,6 +867,7 @@ wss.on("connection", (ws) => {
     id: p.id,
     resume: 1,
     abilities: 1,
+    security: 1,
   });
 });
 const heartbeat = setInterval(() => {
@@ -917,6 +944,19 @@ function run() {
         }
         if (!r.sim.active) {
           r.phase = "ended";
+          if (!r.rewarded) {
+            r.rewarded=true;
+            const match=r.matchId;
+            for (const p of r.players.values()) {
+              if (!p.account || p.spectator) continue;
+              const account=p.account, result=rewardFor(r.sim,r.sim.cars[p.slot]);
+              if(!result) {send(p,{type:"reward",match,eligible:false});continue;}
+              economy.award(account,match,result).then(profile=>{
+                if(p.account!==account) return;
+                p.wallet=profile; send(p,{type:"reward",match,eligible:true,coins:result.coins,xp:result.xp,profile});
+              }).catch(()=>send(p,{type:"reward",match,eligible:false,unavailable:true}));
+            }
+          }
           for (const v of r.players.values()) v.ready = v.id === r.owner;
           r.debt = 0;
           roster(r);
@@ -951,6 +991,7 @@ function shutdown() {
     disposeRoomSimulation(r);
   }
   rooms.clear();
+  accounts.clear();
   clearTimeout(loop);
   clearInterval(heartbeat);
   clearInterval(reporting);
