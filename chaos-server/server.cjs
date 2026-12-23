@@ -2,7 +2,8 @@
 const flow = require("./flow.cjs");
 const security = require("./security.cjs");
 const {createEconomy,rewardFor} = require("./economy.cjs");
-const economy = createEconomy();
+// Do not activate persistent economy until the database migration has been verified.
+const economy = process.env.CC_SECURE_ECONOMY_ENABLED === "1" ? createEconomy() : createEconomy({url:"",key:""});
 const accounts = new Map();
 const http = require("node:http");
 const { randomBytes, randomUUID, randomInt } = require("node:crypto");
