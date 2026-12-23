@@ -1016,6 +1016,7 @@ function Lt(t) {
       (a.nitro = 100),
       (a.cd = 0.3),
       (a.dead = 0));
+    combat.remember(a);
   }
   // Keep order and reuse the working array. Snapshots serialize synchronously.
   function compact(list, key) {
@@ -1028,6 +1029,7 @@ function Lt(t) {
   }
   function r(a) {
     if (t.disposed || !t.active || t.paused || !Number.isFinite(a) || a <= 0) return;
+    for(const car of t.cars) combat.remember(car);
     if (
       !t.spectating &&
       t.me &&
@@ -1082,6 +1084,7 @@ function Lt(t) {
         (e !== t.me &&
           t.clock() - f.at > 600 &&
           (f = neutral),
+          e !== t.me && f !== neutral && (Math.abs(f.t) > 0.1 || Math.abs(f.s) > 0.1 || f.f || f.tapFire || f.trap || f.tapTrap) && (e.participation = (e.participation || 0) + a),
           t.drive(e, f.t, f.s, f.b, a, f.d),
           e !== t.me &&
             Number.isSafeInteger(f.seq) &&
@@ -1093,32 +1096,19 @@ function Lt(t) {
           (f.trap || f.tapTrap) && t.deployTrap(e));
         if (f !== neutral) f.tapFire = f.tapTrap = false;
       } else t.bot(e, a);
-      for (let f of t.boostPads)
-        e.padCD <= 0 &&
-          Math.abs(e.x - f.x) < 2.4 &&
-          Math.abs(e.z - f.z) < 2.4 &&
-          e.y - t.groundAt(e.x, e.z) < 0.8 &&
-          t.dist(e, f) < 2.4 &&
-          ((e.padCD = 4),
-          (e.driftKick = t.works && t.time <= t.elapsed ? 2 : 1.2),
-          (e.nitro = Math.min(100, e.nitro + 20)),
-          e === t.me && o("BOOST PAD"));
+      if(combat.pad(t,e) && e===t.me) o("BOOST PAD");
       if (t.mystery) {
-        for (const box of nearbyCrates(e.x-2.3,e.z-2.3,e.x+2.3,e.z+2.3))
+        for (const box of nearbyCrates(Math.min(e.prevX??e.x,e.x)-2.3,Math.min(e.prevZ??e.z,e.z)-2.3,Math.max(e.prevX??e.x,e.x)+2.3,Math.max(e.prevZ??e.z,e.z)+2.3))
           if (
             box.t <= 0 &&
-            Math.abs(e.x - box.x) < 2.3 &&
             arsenal.collect(t, e, box)
           )
             break;
       } else
-        for (let f of nearbyCrates(e.x-2.3,e.z-2.3,e.x+2.3,e.z+2.3))
+        for (let f of nearbyCrates(Math.min(e.prevX??e.x,e.x)-2.3,Math.min(e.prevZ??e.z,e.z)-2.3,Math.max(e.prevX??e.x,e.x)+2.3,Math.max(e.prevZ??e.z,e.z)+2.3))
           f.t <= 0 &&
-            Math.abs(e.x - f.x) < 2.3 &&
-            Math.abs(e.z - f.z) < 2.3 &&
             combat.useful(t, e, f) &&
-            Math.abs(e.y - (f.y || 0)) < 1.2 &&
-            t.dist(e, f) < 2.3 &&
+            combat.sweptNear(e,f.x,f.z,2.3,f.y||0,1.2) &&
             ((f.t = 8),
             ["Mine", "Oil", "EMP"].includes(f.kind)
               ? ((e.defense = f.kind),
@@ -1135,48 +1125,24 @@ function Lt(t) {
                     e === t.me && o(f.kind.toUpperCase() + " ACQUIRED")),
             e === t.me && t.tone(780, 0.16));
     }
-    for (let e = 0; e < t.cars.length; e++)
-      for (let f = e + 1; f < t.cars.length; f++) {
-        let u = t.cars[e],
-          y = t.cars[f];
-        if (u.dead > 0 || y.dead > 0 || Math.abs((u.y || 0) - (y.y || 0)) > 1.1)
-          continue;
-        if (Math.abs(u.x - y.x) >= 2.3 || Math.abs(u.z - y.z) >= 2.3) continue;
-        let b = t.dist(u, y);
-        if (b < 2.3 && b > 0.001) {
-          let m = (u.x - y.x) / b,
-            w = (u.z - y.z) / b,
-            g = (2.3 - b) * 0.5;
-          handling.collide(t, u, y, m, w);
-          if (u.dead > 0 || y.dead > 0) continue;
-          for (let [x, d] of [
-            [u, handling.impact(t, u, y)],
-            [y, -handling.impact(t, y, u)],
-          ]) {
-            let C = t.clamp(x.x + m * g * d, -t.LIMIT, t.LIMIT),
-              z = t.clamp(x.z + w * g * d, -t.LIMIT, t.LIMIT);
-            (t.vehicleBarrier(x, C, z) ||
-              ((x.x = C), (x.z = z), t.terrainStep(x, 0), t.recoverKart(x)),
-              (x.speed *= 0.94));
-          }
-        }
-      }
+    combat.pairs(t);
     vehicleGrid.build(t.cars);
     const nearbyCars = vehicleGrid.query;
+    let maxMotion=0;for(const car of t.cars)maxMotion=Math.max(maxMotion,combat.moveDistance(car));
     for (let e of t.traps)
       if (((e.life -= a), (e.arm -= a), !(e.arm > 0 || e.life <= 0))) {
-        for (let f of nearbyCars(e.x-1.8,e.z-1.8,e.x+1.8,e.z+1.8))
+        for (let f of nearbyCars(e.x-1.8-maxMotion,e.z-1.8-maxMotion,e.x+1.8+maxMotion,e.z+1.8+maxMotion))
           if (!(
             !t.enemy(e.owner, f) ||
             f.dead > 0 ||
-            Math.abs(f.y - (e.y || 0)) > 1.1 ||
             f.shield > 0 ||
-            t.dist(f, e) > 1.8
+            !combat.sweptNear(f,e.x,e.z,1.8,e.y||0)
           )) {
             (e.kind === "Mine"
               ? (t.damage(f, 38, e.owner),
                 (f.vx *= 0.65),
                 (f.vz *= 0.65),
+                combat.syncSpeed(f),
                 t.explode(e.x, e.z, "#ffb75a", 20))
               : e.kind === "Oil"
                 ? ((f.oil = 1.7), t.explode(e.x, e.z, "#657583", 8))
@@ -1199,11 +1165,13 @@ function Lt(t) {
     if (t.mystery) arsenal.step(t, a, nearbyCars);
     else for (let e of t.crates) e.t = Math.max(0, e.t - a);
     for (let e of t.shots) {
+      const travel=Math.min(a,Math.max(0,e.life)),newShot=!!e.muzzle;
+      if(travel<=0) continue;
       ((e.life -= a),
         (e.px = e.x),
         (e.pz = e.z),
-        (e.x += Math.sin(e.a) * (e.v * a + (e.muzzle || 0))),
-        (e.z += Math.cos(e.a) * (e.v * a + (e.muzzle || 0))),
+        (e.x += Math.sin(e.a) * (e.v * travel + (e.muzzle || 0))),
+        (e.z += Math.cos(e.a) * (e.v * travel + (e.muzzle || 0))),
         (e.muzzle = 0));
       let f = e.x - e.px,
         u = e.z - e.pz,
@@ -1213,14 +1181,13 @@ function Lt(t) {
         w = t.rayWall(e.px, e.pz, b, m, e.y || 0.78, y + 1e-5),
         g = null,
         x = w;
-      for (let C of nearbyCars(Math.min(e.px,e.x)-1.4,Math.min(e.pz,e.z)-1.4,Math.max(e.px,e.x)+1.4,Math.max(e.pz,e.z)+1.4)) {
+      for (let C of nearbyCars(Math.min(e.px,e.x)-1.4-maxMotion,Math.min(e.pz,e.z)-1.4-maxMotion,Math.max(e.px,e.x)+1.4+maxMotion,Math.max(e.pz,e.z)+1.4+maxMotion)) {
         if (
           !t.enemy(e.owner, C) ||
-          C.dead > 0 ||
-          Math.abs((C.y || 0) + 0.78 - (e.y || 0.78)) > 1.2
+          C.dead > 0
         )
           continue;
-        let z = t.rayEnemy(e.px, e.pz, b, m, C);
+        let z = combat.movingHit(e.px,e.pz,f,u,e.y||.78,C,travel/a,newShot);
         z < x && z <= y && ((g = C), (x = z));
       }
       let d = g !== null || w <= y;
@@ -1911,7 +1878,7 @@ function qt(t) {
       ? 4.8
       : (0.95 + Math.min(1, u / 6) * 1.5) / (1 + Math.max(0, u - 13) * 0.045);
     (g ? (k *= 0.55) : x && (k *= 0.82),
-      (h.a = t.angle(h.a + c * (y < -0.5 && !m ? -1 : 1) * r * k * tune.turn)));
+      (h.a = t.angle(h.a + c * (y < -0.5 && !m ? -1 : 1) * r * k * tune.turn * (h.airborne ? .35 : 1))));
     let M = b
       ? 7
       : p
@@ -1921,10 +1888,10 @@ function qt(t) {
             ? 5
             : 3.1
         : 2;
-    y += (v - y) * Math.min(1, r * M * (p > 0 && !b ? tune.accel : 1));
+    y += (v - y) * Math.min(1, r * M * (p > 0 && !b ? tune.accel : 1) * (h.airborne ? .2 : 1));
     let T = Math.cos(h.a) * (h.vx || 0) - Math.sin(h.a) * (h.vz || 0);
     if (
-      ((T *= Math.exp(-z * r)),
+      ((T *= Math.exp(-z * r * (h.airborne ? .18 : 1))),
       h.dash > 0
         ? (y = 30)
         : h.clock > 0 && p > 0 && !b && (y += (24 - y) * Math.min(1, r * 6)),
@@ -1933,6 +1900,7 @@ function qt(t) {
       (h.speed = y),
       (h.slip = T),
       t.moveKart(h, r),
+      combat.syncSpeed(h),
       Ot(h, r, l, e, f),
       predict)
     )
@@ -2131,14 +2099,32 @@ function te(t) {
         "driftKick",
         "driftCharge",
         "springV",
+        "padCD",
         "dash",
         "clock",
       ])
         prediction[k] = Number.isFinite(car[k])
           ? Math.round(car[k] * 1000) / 1000
           : 0;
+      // A cloak must not merely hide the mesh: opponents must not receive
+      // its live position. Keep a last-visible pose for protocol compatibility.
+      const seen = (r.seen ??= new Map());
+      let redacted = false;
+      const concealed = [];
+      const cars = i.cars.map((row,idx)=>{
+        const target=t.cars[idx];
+        if(!handling.hidden(t,car,target)) {seen.set(idx,row);return row;}
+        redacted=true; concealed.push(target);
+        const last=seen.get(idx);
+        // First snapshot can theoretically occur after activation; do not leak
+        // live pose in that case. Public scoreboard fields remain current.
+        const safe=last || {...row,x:0,y:0,z:0,a:0,pitch:0,bank:0,roll:0,travel:0,loadPitch:0,bridge:-1,rampId:-1,spin:0,steer:0,attackX:0,attackZ:0};
+        return {...safe,k:row.k,d:row.d,dead:row.dead,speed:0,boosting:false};
+      });
+      const visible = redacted ? {...i,cars,fx:i.fx.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4)),
+        floaters:i.floaters.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4))} : i;
       t.send(r.conn, {
-        ...i,
+        ...visible,
         human: t.humanMatch,
         medals: Mt(car.run),
         prediction,

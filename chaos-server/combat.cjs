@@ -89,6 +89,38 @@ function rays(t) {
       if (l > u.h + 0.06) continue;
       f = box(y.u, y.v, b, m, -u.w * 0.5, u.w * 0.5, w, u.l, f);
     }
+    // Physical deck and columns. A ray below a deck can pass between
+    // supports; a ray through a column or the deck slab cannot.
+    for(const u of t.bridges||[]) {
+      const loc=t.bridgeLocal(u,c,i),co=Math.cos(u.a),si=Math.sin(u.a),
+        dx=r*co-a*si,dz=r*si+a*co,half=u.w*.5;
+      if(l<u.h+.08) for(const side of [-1,1]) for(const end of [-1,1]) {
+        const x=side*(half-.45),z=end*(u.flat-1);
+        f=box(loc.u,loc.v,dx,dz,x-.55,x+.55,z-.55,z+.55,f);
+      }
+      // horizontal slice through thin elevated deck and sloping approach slab
+      if(l>=u.h-.36&&l<=u.h+.08)
+        f=box(loc.u,loc.v,dx,dz,-half,half,-u.flat,u.flat,f);
+      if(l>=-.08&&l<=u.h+.08) {
+        const low=u.flat+u.run*(1-t.clamp((l+.36)/u.h,0,1));
+        const high=u.flat+u.run*(1-t.clamp((l-.08)/u.h,0,1));
+        f=box(loc.u,loc.v,dx,dz,-half,half,low,high,f);
+        f=box(loc.u,loc.v,dx,dz,-half,half,-high,-low,f);
+      }
+    }
+    // Heightfield is smooth, so bracket intersections then refine.
+    if(t.groundAt && l<4.5 && f>0) {
+      const solid=d=>t.groundAt(c+r*d,i+a*d)>l+.025;
+      if(solid(0)) f=0;
+      else {
+        const steps=Math.max(1,Math.ceil(f/.45)),stride=f/steps;
+        for(let j=1;j<=steps;j++) if(solid(j*stride)){
+          let lo=(j-1)*stride,hi=j*stride;
+          for(let k=0;k<6;k++){const mid=(lo+hi)*.5;if(solid(mid))hi=mid;else lo=mid;}
+          f=hi;break;
+        }
+      }
+    }
     if (Math.abs(r) > 1e-8)
       f = Math.min(f, ((r > 0 ? t.LIMIT + 2 : -t.LIMIT - 2) - c) / r);
     if (Math.abs(a) > 1e-8)
@@ -132,3 +164,108 @@ function box(x, z, dx, dz, x0, x1, z0, z1, limit) {
   return lo <= hi ? lo : limit;
 }
 module.exports.rays = rays;
+
+// Motion history is internal simulation state, never accepted from a client.
+function remember(c) { c.prevX=c.x; c.prevY=c.y||0; c.prevZ=c.z; }
+function syncSpeed(c) {
+  c.speed=Math.sin(c.a||0)*(c.vx||0)+Math.cos(c.a||0)*(c.vz||0);
+  c.slip=Math.cos(c.a||0)*(c.vx||0)-Math.sin(c.a||0)*(c.vz||0);
+}
+// First intersection of a translating point with a stationary circle in relative coordinates.
+function contactTime(x,z,dx,dz,r) {
+  const c=x*x+z*z-r*r;
+  if(c<=0) return 0;
+  const a=dx*dx+dz*dz,b=x*dx+z*dz;
+  if(a<1e-12||b>=0) return Infinity;
+  const d=b*b-a*c;
+  if(d<0) return Infinity;
+  const u=(-b-Math.sqrt(d))/a;
+  return u>=0&&u<=1?u:Infinity;
+}
+function moveDistance(c) { return Math.hypot(c.x-(c.prevX??c.x),c.z-(c.prevZ??c.z)); }
+// Intersect horizontal and vertical time intervals (not only first planar contact).
+function sweptNear(c,x,z,r,y,tolerance=1.1) {
+  const x0=(c.prevX??c.x)-x,z0=(c.prevZ??c.z)-z;
+  const dx=c.x-x-x0,dz=c.z-z-z0, y0=(c.prevY??c.y??0)-y,dy=(c.y||0)-y-y0;
+  let lo=0,hi=1;
+  if(Math.abs(dy)<1e-10) { if(Math.abs(y0)>tolerance)return false; }
+  else {
+    const a=(-tolerance-y0)/dy,b=(tolerance-y0)/dy;
+    lo=Math.max(lo,Math.min(a,b));hi=Math.min(hi,Math.max(a,b));
+    if(lo>hi)return false;
+  }
+  const d2=dx*dx+dz*dz;
+  const u=d2>1e-12?Math.max(lo,Math.min(hi,-(x0*dx+z0*dz)/d2)):lo;
+  return (x0+dx*u)**2+(z0+dz*u)**2<=r*r;
+}
+function movingHit(px,pz,dx,dz,y,c,fraction=1,muzzle=0) {
+  const x0=c.prevX??c.x,z0=c.prevZ??c.z, y0=c.prevY??c.y??0;
+  const u=muzzle ? contactTime(px-c.x,pz-c.z,dx,dz,1.4) :
+    contactTime(px-x0,pz-z0,dx-(c.x-x0)*fraction,dz-(c.z-z0)*fraction,1.4);
+  return Number.isFinite(u)&&Math.abs((muzzle?(c.y||0):y0+((c.y||0)-y0)*u*fraction)+.78-y)<=1.2?u*Math.hypot(dx,dz):Infinity;
+}
+function interpolateHeight(c,u) { const y=c.prevY??c.y??0;return y+((c.y||0)-y)*u; }
+function resolvePair(t,a,b,sweep=true,damage=true) {
+  if(a.dead>0||b.dead>0) return false;
+  let x=a.x-b.x,z=a.z-b.z,d2=x*x+z*z,nx,nz;
+  if(!sweep&&d2>=2.3**2)return false;
+  const ax=a.prevX??a.x,az=a.prevZ??a.z,bx=b.prevX??b.x,bz=b.prevZ??b.z;
+  const sx=ax-bx,sz=az-bz;
+  const q=sweep?contactTime(sx,sz,x-sx,z-sz,2.3):Infinity;
+  
+  let d;
+  if(d2>=2.3**2) {
+    if(!Number.isFinite(q)||q===0||Math.abs(interpolateHeight(a,q)-interpolateHeight(b,q))>1.1) return false;
+    // Stop at the first crossing, rather than teleporting through each other.
+    const rewind=(c,px,pz)=>{c.x=px+(c.x-px)*q;c.z=pz+(c.z-pz)*q;t.terrainStep(c,0);};
+    rewind(a,ax,az);rewind(b,bx,bz);
+    x=a.x-b.x;z=a.z-b.z;d=Math.hypot(x,z);
+  } else { if(Math.abs((a.y||0)-(b.y||0))>1.1)return false; d=Math.sqrt(d2); }
+  if(d>.001){nx=x/d;nz=z/d;}else{
+    const rx=(a.vx||0)-(b.vx||0),rz=(a.vz||0)-(b.vz||0),rv=Math.hypot(rx,rz);
+    nx=rv>1e-6?-rx/rv:(a.i<=b.i?1:-1);nz=rv>1e-6?-rz/rv:0;
+  }
+  if(damage) handling.collide(t,a,b,nx,nz);
+  if(a.dead>0||b.dead>0) return true;
+  const wa=1/handling.profile(t,a).mass,wb=1/handling.profile(t,b).mass;
+  const rel=(a.vx-b.vx)*nx+(a.vz-b.vz)*nz;
+  if(rel<0){
+    const j=-(1+.18)*rel/(wa+wb);
+    a.vx+=j*wa*nx;a.vz+=j*wa*nz;b.vx-=j*wb*nx;b.vz-=j*wb*nz;
+    const tx=-nz,tz=nx,vt=(a.vx-b.vx)*tx+(a.vz-b.vz)*tz;
+    const friction=t.clamp(-vt/(wa+wb),-j*.18,j*.18);
+    a.vx+=friction*wa*tx;a.vz+=friction*wa*tz;b.vx-=friction*wb*tx;b.vz-=friction*wb*tz;
+  }
+  const overlap=Math.max(0,2.3-d)+.006;
+  function shift(c,dist) {
+    const x=t.clamp(c.x+nx*dist,-t.LIMIT,t.LIMIT),z=t.clamp(c.z+nz*dist,-t.LIMIT,t.LIMIT);
+    if(t.vehicleBarrier(c,x,z)) return false;
+    c.x=x;c.z=z;t.terrainStep(c,0);t.recoverKart(c);return true;
+  }
+  const aa=overlap*wa/(wa+wb),bb=overlap*wb/(wa+wb);
+  if(!shift(a,aa)) shift(b,-overlap);
+  else if(!shift(b,-bb)) shift(a,bb);
+  syncSpeed(a);syncSpeed(b);return true;
+}
+function pairs(t) {
+  const cars=t.cars,n=cars.length;
+  // A second separation pass helps crowded pileups. Reverse order on alternate ticks.
+  const reverse=(Math.round(t.elapsed*60)&1)===1;
+  for(let pass=0;pass<2;pass++) for(let i=0;i<n;i++) for(let j=i+1;j<n;j++)
+    resolvePair(t,cars[reverse?n-1-i:i],cars[reverse?n-1-j:j],pass===0,pass===0);
+}
+function pad(t,c) {
+  for(const f of t.boostPads||[]) if(c.padCD<=0&&sweptNear(c,f.x,f.z,2.4,t.groundAt(f.x,f.z),.8)) {
+    c.padCD=4;c.driftKick=t.works&&t.time<=t.elapsed?2:1.2;c.nitro=Math.min(100,c.nitro+20);
+    return true;
+  }
+  return false;
+}
+module.exports.remember=remember;
+module.exports.syncSpeed=syncSpeed;
+module.exports.moveDistance=moveDistance;
+module.exports.sweptNear=sweptNear;
+module.exports.movingHit=movingHit;
+module.exports.resolvePair=resolvePair;
+module.exports.pairs=pairs;
+module.exports.pad=pad;
