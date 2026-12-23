@@ -4,7 +4,6 @@ const installBots = require("./bots.cjs"),
   combat = require("./combat.cjs");
 const handling = require("./handling.cjs");
 // Only presentation hooks and room lifecycle are replaced by headless adapters.
-const document = { hidden: false };
 const noop = () => {};
 // Tick-local broad phase. Preserve original slot order for hit tie-breaking.
 function carGrid(cars) {
@@ -837,7 +836,7 @@ function Lt(t) {
       (t.pingStamp = 0),
       (t.lastPing = 0),
       t.setHidden("netWarn", !0),
-      (t.mode = document.querySelector(".mode.active").dataset.mode),
+      (t.mode = t.modeSelection()),
       (t.objective =
         t.mode === "ffa"
           ? "dm"
@@ -937,7 +936,7 @@ function Lt(t) {
       "fullBtn",
     ])
       t.setHidden(e, !1);
-    ((t.last = performance.now()),
+    ((t.last = t.clock()),
       t.setHidden("spectateBar", !t.spectating),
       t.spectating &&
         (t.setHidden("touch", !0),
@@ -1009,7 +1008,7 @@ function Lt(t) {
       t.me &&
       t.me.dead <= 0 &&
       !t.interrupted &&
-      !document.hidden
+      !t.isHidden()
     ) {
       let e = t.control();
       (Math.abs(e.t) > 0.1 || Math.abs(e.s) > 0.1 || e.f || e.trap) &&
@@ -1053,7 +1052,7 @@ function Lt(t) {
       ) {
         let f = e === t.me ? t.control() : t.remoteInputs.get(e.i);
         (e !== t.me &&
-          performance.now() - f.at > 600 &&
+          t.clock() - f.at > 600 &&
           (f = { t: 0, s: 0, b: !1, f: !1, d: !1 }),
           t.drive(e, f.t, f.s, f.b, a, f.d),
           e !== t.me &&
@@ -1913,7 +1912,7 @@ function qt(t) {
       t.settings.quality !== "low" &&
       h.y - t.groundAt(h.x, h.z) < 0.1 &&
       (Math.abs(T) > 2 || (b && u > 5)) &&
-      Math.random() < r * 18
+      t.random() < r * 18
     ) {
       for (let A of [-0.88, 0.88]) {
         let S = t.local(h, A, -1.15);
@@ -1922,7 +1921,7 @@ function qt(t) {
       t.marks.length > 180 && t.marks.splice(0, t.marks.length - 180);
     }
     (w || h.driftKick > 0 || (a && Math.abs(T) > 1.5)) &&
-      Math.random() < r * 20 &&
+      t.random() < r * 20 &&
       t.fx.push({
         x: h.x - Math.sin(h.a) * 1.6,
         z: h.z - Math.cos(h.a) * 1.6,
@@ -1935,7 +1934,7 @@ function qt(t) {
       });
   }
   function n() {
-    return t.spectating || t.portrait || t.interrupted || document.hidden
+    return t.spectating || t.portrait || t.interrupted || t.isHidden()
       ? { t: 0, s: 0, b: !1, f: !1, d: !1, assist: !1 }
       : {
           t: t.clamp(
@@ -1971,7 +1970,7 @@ function te(t) {
     Number.isFinite(v) ? Math.round(v * 100) / 100 : v;
   let ss = 0;
   function o(p) {
-    let c = performance.now();
+    let c = t.clock();
     if (c - t.lastPing > 2e3) {
       t.lastPing = c;
       for (let a of t.peers.values())
@@ -2122,13 +2121,7 @@ function te(t) {
   };
 }
 function createSimulation(config, players, clock = () => performance.now()) {
-  const els = new Map(),
-    doc = {
-      hidden: false,
-      querySelector: () => ({ dataset: { mode: config.mode } }),
-    };
-  // Lt and qt read document from their own module scope; querySelector is needed only during synchronous start.
-  document.querySelector = doc.querySelector;
+  const els = new Map();
   const values = {
     nickname: "Server",
     objective: config.objective,
@@ -2140,6 +2133,10 @@ function createSimulation(config, players, clock = () => performance.now()) {
   };
   const t = {
     authoritative: true,
+    modeSelection: () => config.mode,
+    isHidden: () => false,
+    clock,
+    random: config.random || Math.random,
     arsenalVersion: config.arsenal === 1 ? 1 : 0,
     lootRandom: config.lootRandom,
     specialVersion: config.special === 1 && !config.competitive ? 1 : 0,
@@ -2155,7 +2152,7 @@ function createSimulation(config, players, clock = () => performance.now()) {
     },
     TAU: Math.PI * 2,
     clamp: (x, a, b) => Math.max(a, Math.min(b, x)),
-    rnd: (a, b) => a + Math.random() * (b - a),
+    rnd: (a, b) => a + t.random() * (b - a),
     dist: (a, b) => Math.hypot(a.x - b.x, a.z - b.z),
     angle: (x) => Math.atan2(Math.sin(x), Math.cos(x)),
     colors: [
