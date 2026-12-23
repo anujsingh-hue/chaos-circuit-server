@@ -100,3 +100,21 @@ test("vertical and planar overlap must coexist anywhere within the swept interva
  assert.equal(collision.sweptNear(c,0,0,1,0,2.5),true);
  assert.equal(collision.sweptNear(c,0,0,1,0,.5),false);
 });
+
+// Compare the exact same ray implementation with conservative culling enabled
+// and disabled, including near-ground rays and all scaled arena geometries.
+test("terrain ray early rejection exactly matches unculled height sampling",()=>{
+ let seed=429;const rng=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+ for(const map of ["factory","desert","ice","neon"])for(const mode of ["duel","legion"]){
+  const s=createSimulation({map,mode,objective:"dm",duration:120,maxHealth:100,weaponRules:"all",classes:1,special:1,abilities:true,random:rng},[]);
+  const ground=s.groundAt;
+  for(let i=0;i<2500;i++){
+   const x=(rng()*2-1)*s.LIMIT,z=(rng()*2-1)*s.LIMIT,theta=rng()*Math.PI*2;
+   const args=[x,z,Math.cos(theta),Math.sin(theta),i%2?ground(x,z)+.78:rng()*4, rng()*65];
+   s.groundAt=ground;const fast=s.rayWall(...args);
+   s.groundAt=(a,b)=>ground(a,b);const exact=s.rayWall(...args);
+   assert.equal(fast,exact,`${map}/${mode} ray ${i}`);
+  }
+  s.groundAt=ground;
+ }
+});
