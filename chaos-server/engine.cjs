@@ -1250,7 +1250,7 @@ function Ht(t) {
     if (t.objective === "ctf") {
       for (let r of t.flags)
         if (r.carrier >= 0) {
-          let a = t.cars.find((l) => l.i === r.carrier);
+          let a = t.cars[r.carrier];
           !a || a.dead > 0
             ? ((r.carrier = -1), (r.drop = 12))
             : ((r.x = a.x), (r.z = a.z));
@@ -1769,7 +1769,7 @@ function Nt(t) {
         bt(t, l, r),
         l.k++);
       for (let [u, y] of Object.entries(r.attackers)) {
-        let b = t.cars.find((m) => m.i === Number(u));
+        let b = t.cars[Number(u)];
         b && b !== l && o(b, r) && t.elapsed - y <= 8 && b.assists++;
       }
       for (let u of t.flags)
