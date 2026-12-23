@@ -233,6 +233,13 @@ module.exports = function installBots(t) {
         (!ally || d.hp < ally.hp)
       )
         ally = d;
+    const commitments = new Map();
+    for (const a of t.cars) {
+      if (a !== c && a.team === c.team && a.dead <= 0 && a.brain?.target) {
+        const target = a.brain.target;
+        commitments.set(target, (commitments.get(target) || 0) + 1);
+      }
+    }
     for (const d of t.cars) {
       if (!t.enemy(c, d) || d.dead > 0 || handling.hidden(t, c, d)) continue;
       const dist = t.dist(c, d);
@@ -250,14 +257,7 @@ module.exports = function installBots(t) {
         (1 - d.hp / t.maxHealth) * 6 -
         (danger ? 5 : 0);
       if (t.objective === "ctf" && t.flags[c.team].carrier === d.i) cost -= 22;
-      for (const a of t.cars)
-        if (
-          a !== c &&
-          a.team === c.team &&
-          a.dead <= 0 &&
-          a.brain?.target === d
-        )
-          cost += 4;
+      cost += 4 * (commitments.get(d) || 0);
       if (cost < score) {
         score = cost;
         best = d;
