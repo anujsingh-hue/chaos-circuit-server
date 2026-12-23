@@ -67,8 +67,13 @@ module.exports = { weapons, spawn, useful };
 function rays(t) {
   function o(c, i, r, a, l, e) {
     let f = e;
+    const endX=c+r*e,endZ=i+a*e;
+    const minX=Math.min(c,endX)-1e-9,maxX=Math.max(c,endX)+1e-9;
+    const minZ=Math.min(i,endZ)-1e-9,maxZ=Math.max(i,endZ)+1e-9;
     for (let u of t.obstacles) {
       if (l >= u[4] + 0.1) continue;
+      const halfX=u[2]*.5+.15,halfZ=u[3]*.5+.15;
+      if(u[0]+halfX<minX||u[0]-halfX>maxX||u[1]+halfZ<minZ||u[1]-halfZ>maxZ)continue;
       f = box(
         c - u[0],
         i - u[1],
@@ -82,19 +87,22 @@ function rays(t) {
       );
     }
     for (let u of t.ramps) {
+      const extent=u.l+u.w*.5+1e-9;
+      if(l>u.h+.06||u.x+extent<minX||u.x-extent>maxX||u.z+extent<minZ||u.z-extent>maxZ)continue;
       let y = t.bridgeLocal(u, c, i),
         b = r * Math.cos(u.a) - a * Math.sin(u.a),
         m = r * Math.sin(u.a) + a * Math.cos(u.a),
         w = -u.l + 2 * u.l * t.clamp((l - 0.06) / u.h, 0, 1);
-      if (l > u.h + 0.06) continue;
       f = box(y.u, y.v, b, m, -u.w * 0.5, u.w * 0.5, w, u.l, f);
     }
     // Physical deck and columns. A ray below a deck can pass between
     // supports; a ray through a column or the deck slab cannot.
     for(const u of t.bridges||[]) {
+      const extent=u.flat+u.run+u.w*.5+1;
+      if(l>u.h+.08||u.x+extent<minX||u.x-extent>maxX||u.z+extent<minZ||u.z-extent>maxZ)continue;
       const loc=t.bridgeLocal(u,c,i),co=Math.cos(u.a),si=Math.sin(u.a),
         dx=r*co-a*si,dz=r*si+a*co,half=u.w*.5;
-      if(l<u.h+.08) for(const side of [-1,1]) for(const end of [-1,1]) {
+      if(l<u.h+.08) for(let side=-1;side<=1;side+=2) for(let end=-1;end<=1;end+=2) {
         const x=side*(half-.45),z=end*(u.flat-1);
         f=box(loc.u,loc.v,dx,dz,x-.55,x+.55,z-.55,z+.55,f);
       }
@@ -109,7 +117,8 @@ function rays(t) {
       }
     }
     // Heightfield is smooth, so bracket intersections then refine.
-    if(t.groundAt && l<4.5 && f>0) {
+    if(t.groundAt && l<4.5 && f>0 &&
+       (!t.groundAt.upperBound || t.groundAt.upperBound(c,i,c+r*f,i+a*f)+1e-10>l+.025)) {
       const solid=d=>t.groundAt(c+r*d,i+a*d)>l+.025;
       if(solid(0)) f=0;
       else {
@@ -211,10 +220,9 @@ function resolvePair(t,a,b,sweep=true,damage=true) {
   if(!sweep&&d2>=2.3**2)return false;
   const ax=a.prevX??a.x,az=a.prevZ??a.z,bx=b.prevX??b.x,bz=b.prevZ??b.z;
   const sx=ax-bx,sz=az-bz;
-  const q=sweep?contactTime(sx,sz,x-sx,z-sz,2.3):Infinity;
-  
   let d;
   if(d2>=2.3**2) {
+    const q=sweep?contactTime(sx,sz,x-sx,z-sz,2.3):Infinity;
     if(!Number.isFinite(q)||q===0||Math.abs(interpolateHeight(a,q)-interpolateHeight(b,q))>1.1) return false;
     // Stop at the first crossing, rather than teleporting through each other.
     const rewind=(c,px,pz)=>{c.x=px+(c.x-px)*q;c.z=pz+(c.z-pz)*q;t.terrainStep(c,0);};
@@ -251,11 +259,26 @@ function pairs(t) {
   const cars=t.cars,n=cars.length;
   // A second separation pass helps crowded pileups. Reverse order on alternate ticks.
   const reverse=(Math.round(t.elapsed*60)&1)===1;
-  for(let pass=0;pass<2;pass++) for(let i=0;i<n;i++) for(let j=i+1;j<n;j++)
-    resolvePair(t,cars[reverse?n-1-i:i],cars[reverse?n-1-j:j],pass===0,pass===0);
+  let contact=false;
+  for(let i=0;i<n;i++) {
+    const a=cars[reverse?n-1-i:i];
+    for(let j=i+1;j<n;j++)
+      if(resolvePair(t,a,cars[reverse?n-1-j:j],true,true))contact=true;
+  }
+  // If no pair changed state, a second overlap-only pass cannot find a
+  // new intersection. Preserve the original order whenever contact occurred.
+  if(!contact)return;
+  for(let i=0;i<n;i++) {
+    const a=cars[reverse?n-1-i:i];
+    for(let j=i+1;j<n;j++)resolvePair(t,a,cars[reverse?n-1-j:j],false,false);
+  }
 }
 function pad(t,c) {
-  for(const f of t.boostPads||[]) if(c.padCD<=0&&sweptNear(c,f.x,f.z,2.4,t.groundAt(f.x,f.z),.8)) {
+  if(!(c.padCD<=0))return false;
+  const x0=c.prevX??c.x,z0=c.prevZ??c.z;
+  const minX=Math.min(x0,c.x)-2.400000001,maxX=Math.max(x0,c.x)+2.400000001;
+  const minZ=Math.min(z0,c.z)-2.400000001,maxZ=Math.max(z0,c.z)+2.400000001;
+  for(const f of t.boostPads||[]) if(f.x>=minX&&f.x<=maxX&&f.z>=minZ&&f.z<=maxZ&&sweptNear(c,f.x,f.z,2.4,t.groundAt(f.x,f.z),.8)) {
     c.padCD=4;c.driftKick=t.works&&t.time<=t.elapsed?2:1.2;c.nitro=Math.min(100,c.nitro+20);
     return true;
   }
