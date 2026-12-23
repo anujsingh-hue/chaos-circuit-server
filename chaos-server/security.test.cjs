@@ -76,3 +76,27 @@ test("real socket: wrong epoch, malformed axes, spoofed combat state, unauthoriz
  b.send({type:"input",match:sb.match,seq:1,t:1,s:0});await new Promise(r=>setTimeout(r,100));assert.equal(room.sim.remoteInputs.get(sb.slot).t,0);
  }finally{for(const c of clients)c.terminate();shutdown();}
 });
+const collision=require("./combat.cjs");
+test("swept contact catches crossing cars and keeps overlap resolution finite",()=>{
+ const car=(i,x,prevX,vx)=>({i,x,y:0,z:0,prevX,prevY:0,prevZ:0,vx,vz:0,a:Math.PI/2,dead:0,style:0});
+ const t={clamp:(x,a,b)=>Math.max(a,Math.min(b,x)),LIMIT:100,vehicleBarrier:()=>false,terrainStep(){},recoverKart(){}};
+ const a=car(0,4,-4,40),b=car(1,-4,4,-40);
+ assert.equal(collision.resolvePair(t,a,b,true,false),true);
+ assert.ok(a.x<b.x);assert.ok(a.vx<b.vx);
+ assert.ok(Math.abs(a.speed-a.vx)<1e-8);
+ const c=car(0,0,0,0),d=car(1,0,0,0);
+ assert.equal(collision.resolvePair(t,c,d,true,false),true);
+ assert.ok(Number.isFinite(c.x)&&Math.abs(c.x-d.x)>=2.3);
+});
+test("swept triggers catch thin crossings, ignore elevated cars, accept landings",()=>{
+ const c={x:5,z:0,y:0,prevX:-5,prevZ:0,prevY:0};
+ assert.equal(collision.sweptNear(c,0,0,.5,0),true);
+ assert.equal(collision.sweptNear({...c,y:5,prevY:5},0,0,.5,0),false);
+ assert.equal(collision.sweptNear({...c,x:0,prevX:0,prevY:5},0,0,.5,0),true);
+ assert.ok(Number.isFinite(collision.movingHit(-5,0,10,0,.78,{x:0,z:5,y:0,prevX:0,prevZ:-5,prevY:0})));
+});
+test("vertical and planar overlap must coexist anywhere within the swept interval",()=>{
+ const c={x:4,z:0,y:0,prevX:-4,prevZ:0,prevY:4};
+ assert.equal(collision.sweptNear(c,0,0,1,0,2.5),true);
+ assert.equal(collision.sweptNear(c,0,0,1,0,.5),false);
+});

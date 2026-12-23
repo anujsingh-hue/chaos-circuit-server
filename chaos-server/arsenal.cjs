@@ -214,8 +214,7 @@ function collect(t, c, b) {
     b.t > 0 ||
     !eligible(c) ||
     c.airborne ||
-    Math.abs(c.y - b.y) >= 1.2 ||
-    !near(b.x, b.z, c, 2.3)
+    !combat.sweptNear(c,b.x,b.z,2.3,b.y,1.2)
   )
     return false;
   b.t = 3 + (t.random || Math.random)() * 3;
@@ -284,32 +283,37 @@ function spinStep(t, c, dt, nearbyCars) {
   }
   handling.attack(c);
   const angle = bladeAngle(c.orbit);
-  const u = Math.sin(angle),
-    v = Math.cos(angle);
-  for (const target of nearbyCars ? nearbyCars(c.x-4.45,c.z-4.45,c.x+4.45,c.z+4.45) : t.cars) {
-    if (
-      !t.enemy(c, target) ||
-      target.dead > 0 ||
-      target.shield > 0 ||
-      t.elapsed + 1e-8 < c.orbitHits[target.i] ||
-      Math.abs(c.y - target.y) > 1.15
-    )
-      continue;
-    const x = target.x - c.x,
-      z = target.z - c.z,
-      d2 = x * x + z * z;
-    if (d2 > 4.45 ** 2) continue;
-    // Distance to the nearest of four orthogonal blade tips, in the rotating frame.
-    const dot = Math.max(Math.abs(x * u + z * v), Math.abs(x * v - z * u));
-    if (d2 + radius * radius - 2 * radius * dot > 1.5 ** 2) continue;
-    const d = Math.sqrt(d2);
-    if (t.rayWall(c.x, c.z, x / d, z / d, c.y + 0.78, d) < d - 0.01) continue;
-    c.orbitHits[target.i] = t.elapsed + 0.75;
-    t.damage(target, 40, c, false, true);
-    if (target.dead <= 0) {
-      const k = (4.5 * handling.impact(t, c, target)) / d;
-      target.vx += x * k;
-      target.vz += z * k;
+  const portion = Math.min(c.orbit, dt);
+  const cx0=c.prevX??c.x, cz0=c.prevZ??c.z, cy0=c.prevY??c.y;
+  const cdx=c.x-cx0,cdz=c.z-cz0,cdy=c.y-cy0;
+  const movement=Math.hypot(cdx,cdz);
+  for (const target of t.cars) {
+    if (!t.enemy(c,target) || target.dead > 0 || target.shield > 0 ||
+        t.elapsed + 1e-8 < c.orbitHits[target.i]) continue;
+    const tx0=target.prevX??target.x,tz0=target.prevZ??target.z,ty0=target.prevY??target.y;
+    const tdx=target.x-tx0,tdz=target.z-tz0,tdy=target.y-ty0;
+    const span=movement+Math.hypot(tdx,tdz);
+    if(Math.abs(target.x-c.x)>4.45+span||Math.abs(target.z-c.z)>4.45+span)continue;
+    const steps = Math.min(128, Math.max(1, Math.ceil((span+radius*spin*portion)/.2)));
+    for (let j=0;j<=steps;j++) {
+      const u=j/steps, f=dt>0?u*portion/dt:0;
+      const cx=cx0+cdx*f,cz=cz0+cdz*f,cy=cy0+cdy*f;
+      const x=tx0+tdx*f-cx,z=tz0+tdz*f-cz;
+      const d2=x*x+z*z;
+      if(d2>4.45**2 || Math.abs(cy-(ty0+tdy*f))>1.15) continue;
+      const a=angle+spin*portion*u, si=Math.sin(a), co=Math.cos(a);
+      const dot=Math.max(Math.abs(x*si+z*co),Math.abs(x*co-z*si));
+      if(d2+radius*radius-2*radius*dot>1.5**2) continue;
+      const d=Math.sqrt(d2);
+      if(d>1e-8 && t.rayWall(cx,cz,x/d,z/d,cy+.78,d)<d-.01) continue;
+      c.orbitHits[target.i]=t.elapsed+.75;
+      t.damage(target,40,c,false,true);
+      if(target.dead<=0 && d>1e-8) {
+        const k=4.5*handling.impact(t,c,target)/d;
+        target.vx+=x*k;target.vz+=z*k;
+        combat.syncSpeed(target);
+      }
+      break;
     }
   }
   c.orbit = handling.decay(c.orbit, dt);
@@ -411,3 +415,4 @@ module.exports = {
   snapshot,
   enabled,
 };
+
