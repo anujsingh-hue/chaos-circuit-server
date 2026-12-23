@@ -1082,6 +1082,7 @@ function Lt(t) {
         (e !== t.me &&
           t.clock() - f.at > 600 &&
           (f = neutral),
+          e !== t.me && f !== neutral && (Math.abs(f.t) > 0.1 || Math.abs(f.s) > 0.1 || f.f || f.tapFire || f.trap || f.tapTrap) && (e.participation = (e.participation || 0) + a),
           t.drive(e, f.t, f.s, f.b, a, f.d),
           e !== t.me &&
             Number.isSafeInteger(f.seq) &&
@@ -2137,8 +2138,25 @@ function te(t) {
         prediction[k] = Number.isFinite(car[k])
           ? Math.round(car[k] * 1000) / 1000
           : 0;
+      // A cloak must not merely hide the mesh: opponents must not receive
+      // its live position. Keep a last-visible pose for protocol compatibility.
+      const seen = (r.seen ??= new Map());
+      let redacted = false;
+      const concealed = [];
+      const cars = i.cars.map((row,idx)=>{
+        const target=t.cars[idx];
+        if(!handling.hidden(t,car,target)) {seen.set(idx,row);return row;}
+        redacted=true; concealed.push(target);
+        const last=seen.get(idx);
+        // First snapshot can theoretically occur after activation; do not leak
+        // live pose in that case. Public scoreboard fields remain current.
+        const safe=last || {...row,x:0,y:0,z:0,a:0,pitch:0,bank:0,roll:0,travel:0,loadPitch:0,bridge:-1,rampId:-1,spin:0,steer:0,attackX:0,attackZ:0};
+        return {...safe,k:row.k,d:row.d,dead:row.dead,speed:0,boosting:false};
+      });
+      const visible = redacted ? {...i,cars,fx:i.fx.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4)),
+        floaters:i.floaters.filter(f=>!concealed.some(c=>Math.hypot(f.x-c.x,f.z-c.z)<4))} : i;
       t.send(r.conn, {
-        ...i,
+        ...visible,
         human: t.humanMatch,
         medals: Mt(car.run),
         prediction,
